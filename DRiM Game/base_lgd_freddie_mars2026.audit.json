@@ -1,0 +1,15 @@
+{
+  "coupure_yyyymm": 202603,
+  "lignes_lgd_brute": 27884,
+  "defauts_challenge": 27112,
+  "rapprochements_identifiant_mois": 25666,
+  "defauts_lgd_brute_apres_coupure": 542,
+  "rapprochements_avant_coupure": 25666,
+  "rapprochements_clotures_apres_coupure": 253,
+  "retours_a_jour_non_dates_ecartes": 8760,
+  "clotures_datees_avant_coupure": 14197,
+  "issues_datees_et_perte_exploitable": 12576,
+  "liquidations_perte_connue": 2294,
+  "remboursements_integraux": 10282,
+  "limite": "Le rapprochement porte sur les dates d'événement. La première date de publication des pertes et les éventuelles révisions ne figurent pas dans le CSV reçu."
+}
