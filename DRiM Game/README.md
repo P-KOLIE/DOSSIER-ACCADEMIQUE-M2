@@ -1,6 +1,6 @@
 # DRiM Game 2026 · Remboursements anticipés et risque de crédit
 
-Projet réalisé en équipe dans le cadre du **DRiM Game 2026** (Master 2 ECAP, IAE Nantes),
+Projet réalisé en équipe avec Céline Thiombiano, Ainara Martínez Pérez, Elisée Dagbo et Sarah Biza, dans le cadre du **DRiM Game 2026** (Master 2 ECAP, IAE Nantes),
 sur un portefeuille de **812 490 prêts immobiliers américains à taux fixe** (données Freddie Mac).
 
 > **Question.** Comment modéliser le remboursement anticipé des prêts immobiliers à partir des
