@@ -13,7 +13,7 @@ Projets réalisés par **Patrice Kolié** en Master 2 Économétrie et Statistiq
 - Langages et logiciels : R, Python, QGIS, Quarto.
 
 Ces projets sont aussi présentés, avec leurs graphiques, sur le portfolio :
-https://portfolio-6rsx.onrender.com
+https://portfolio-patrice-k.onrender.com
 
 ## Projets
 
