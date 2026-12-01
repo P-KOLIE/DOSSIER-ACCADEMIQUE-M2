@@ -1,0 +1,2013 @@
+---
+title: "IPS école et prix immobiliers à Nantes"
+author: "Samuel Le Nenes"
+date: today
+date-format: "D MMMM YYYY"
+lang: fr
+format:
+  pdf:
+    documentclass: article
+    fontsize: 10pt
+    papersize: a4
+    geometry:
+      - margin=2cm
+    toc: true
+    toc-depth: 1
+    number-sections: true
+    fig-width: 6.5
+    fig-height: 3.6
+    fig-pos: "H"
+    code-overflow: wrap
+knitr:
+  opts_chunk:
+    dev: png
+    dpi: 300
+execute:
+  warning: false
+  message: false
+params:
+  telecharger: false
+---
+
+Ce code part des fichiers bruts du dossier raw_data, tels qu'on les a téléchargés, et produit tous les tableaux, cartes et graphiques du dossier, avec le même numéro que dans le dossier.
+
+# Avant de lancer le code {.unnumbered}
+
+**Logiciels.** Il faut R 4.1 ou plus récent (le code utilise le pipe `|>`), Quarto, et une distribution LaTeX pour produire le PDF. Si LaTeX n'est pas installé, la commande `quarto install tinytex` suffit.
+
+**Chemin vers les données.** Le code lit les 16 fichiers bruts dans un dossier `raw_data`. C'est le seul réglage à faire avant de lancer le code :
+
+- si le dossier `raw_data` est placé **à côté de ce fichier `.qmd`** (dans le même dossier), il n'y a rien à modifier ;
+- sinon, il faut indiquer son emplacement dans la partie « Paramètres », à la ligne `dir_raw <- "raw_data"`, en remplaçant `"raw_data"` par le chemin complet du dossier, écrit avec des barres obliques `/` : par exemple `dir_raw <- "C:/Users/prenom/Documents/raw_data"` sous Windows, ou `dir_raw <- "/Users/prenom/Documents/raw_data"` sur Mac.
+
+Le chemin relatif `"raw_data"` fonctionne parce que Quarto se place dans le dossier du fichier `.qmd` au moment du rendu. Pour exécuter les chunks un par un dans RStudio, il faut d'abord placer le répertoire de travail dans ce même dossier (*Session > Set Working Directory > To Source File Location*), ou utiliser le chemin complet. Si un fichier manque, le code s'arrête au début et indique lesquels il n'a pas trouvés.
+
+Le code ne crée aucun fichier : les tableaux, cartes et graphiques apparaissent seulement dans le document rendu.
+
+**Données.** Les fichiers bruts sont fournis avec le code dans le dossier `raw_data` : il n'y a rien à télécharger. Pour les retélécharger depuis les portails open data, il faut passer `telecharger: true` dans l'en-tête YAML (`params`). Cela demande une connexion internet et environ 130 Mo. Les versions téléchargées seront alors les versions en ligne du moment, qui peuvent différer de celles utilisées dans le dossier (dates indiquées en commentaire à chaque lecture). Le code vérifie au début que les 16 fichiers sont présents et s'arrête sinon.
+
+**Packages.** Le premier chunk installe les packages manquants puis les charge : il n'y a rien à installer à la main.
+
+**Lancer le rendu.** Bouton *Render* dans RStudio, ou `quarto render projet_carte_scolaire_nantes.qmd` dans un terminal. Le rendu prend plusieurs minutes : les étapes les plus longues sont la lecture des carreaux Filosofi et le modèle à erreurs spatiales.
+
+**Retrouver un chiffre.** Chaque chunk qui produit un résultat cité dans le dossier ou à l'oral est précédé d'un commentaire qui dit ce qu'il calcule, dans quel objet R le résultat est rangé et quelle valeur on doit obtenir. L'annexe B, à la fin, rassemble tous les chiffres clés avec l'objet qui les contient. Après un rendu, ou après avoir exécuté les chunks un par un, il suffit de taper le nom de l'objet dans la console pour retrouver la valeur (par exemple `stats_M` ou `summary(M$M7)`).
+
+## Les étapes du code {.unnumbered}
+
+1. **Préparation** : packages, paramètres de l'étude (bande de 200 m, seuils de nettoyage, rentrées d'IPS), fonctions de mise en forme.
+2. **Les données** : liens de téléchargement, puis lecture et nettoyage de chaque source (périmètres, écoles, IPS, DVF, Filosofi).
+3. **Les variables spatiales** : rattachement de chaque vente à son périmètre, à son école et à son IPS, construction des 166 frontières, distances (frontière, écoles, tram et busway, centre), QPV et revenu du carreau.
+4. **La base et les échantillons** : base finale à une ligne par vente, échantillon principal (20 601 ventes) et bande de 200 m.
+5. **Analyse descriptive et cartes** : statistiques descriptives, cartes 1 à 7, corrélation entre IPS et revenu.
+6. **Le modèle hédonique** : modèles M1 à M7, effet en euros, biais de variable omise.
+7. **Pour qui la prime compte** : effets selon le type de logement, l'offre privée et la période.
+8. **Frontières et robustesse** : tests d'équilibre, saut à la frontière, M7 avec l'IPS de 2016, Moran et SEM, largeur de bande, autres variantes, placebo.
+9. **Annexes** : coefficients complets des modèles (A) et tableau de tous les chiffres clés avec l'objet R qui les contient (B).
+
+# Préparation
+
+## Packages nécessaires
+
+Ce chunk installe les packages absents puis charge l'ensemble.
+
+```{r}
+#| label: packages
+paquets <- c(
+  "sf",          # données géographiques : lecture des GeoJSON, projection, jointures spatiales, distances
+  "dplyr",       # manipulation des tableaux
+  "tidyr",       # passage format long / format large
+  "readr",       # lecture des CSV (DVF, IPS, annuaire)
+  "stringr",     # traitement des chaînes de caractères
+  "data.table",  # lecture rapide des gros fichiers (Filosofi, GTFS)
+  "tibble",      # petits tableaux écrits à la main
+  "jsonlite",    # lecture de l'API (seulement si telecharger = true)
+  "ggplot2",     # cartes et graphiques
+  "patchwork",   # assemblage de plusieurs graphiques
+  "scales",      # format des axes (virgule décimale)
+  "ggrepel",     # étiquettes qui ne se chevauchent pas
+  "fixest",      # régressions à effets fixes, erreurs groupées
+  "spdep",       # matrice de voisinage et indice de Moran
+  "spatialreg",  # modèle à erreurs spatiales (SEM)
+  "knitr",       # tableaux dans le PDF
+  "kableExtra"   # mise en forme des tableaux LaTeX
+)
+manquants <- paquets[!paquets %in% rownames(installed.packages())]
+if (length(manquants) > 0) install.packages(manquants, repos = "https://cloud.r-project.org")
+invisible(lapply(paquets, library, character.only = TRUE))
+```
+
+## Options générales
+
+```{r}
+sf_use_s2(FALSE)       # tous les calculs se font en Lambert-93, une projection plane
+options(dplyr.summarise.inform = FALSE, knitr.kable.NA = "", width = 110)
+set.seed(2026)
+```
+
+## Paramètres
+
+Tous les seuils sont fixés ici et réutilisés dans la suite. C'est le seul endroit où changer un chemin ou un seuil.
+
+```{r}
+# ---- CHEMIN VERS LES DONNÉES : la seule ligne à adapter ----
+# Par défaut, le dossier raw_data est cherché à côté de ce fichier .qmd : rien à changer dans ce cas.
+# S'il est rangé ailleurs, remplacer "raw_data" par son chemin complet, écrit avec des / (pas des \) :
+#   dir_raw <- "C:/Users/prenom/Documents/raw_data"   (Windows)
+#   dir_raw <- "/Users/prenom/Documents/raw_data"     (Mac ou Linux)
+dir_raw <- "raw_data"
+
+crs_l93   <- 2154  #Lambert-93 : coordonnées en mètre 
+tol_front <- 5        #tolérance (m) pour reconnaître une limite commune à deux périmètres
+long_min  <- 50     #longueur minimale (m) d'une frontière
+bande     <- 200    #distance maximale (m) à la frontière dans le modèle principal
+p_bas     <- 0.01       #centiles du prix au m² conservés
+p_haut    <- 0.99
+surf_min  <- 9           #surface minimale d'un logement 
+rayon_voisinage <- 500   #rayon (m) du revenu lissé (variante de robustesse)
+dist_prive_proche <- 400 # école privée « proche » en deçà de cette distance (m)
+rentrees_ips <- c("2020-2021")                                    #traitement : IPS de la rentrée 2020
+rentrees_ips_pendant <- c("2022-2023", "2023-2024", "2024-2025")  #variante : pendant les ventes
+rentrees_ips_1820 <- c("2018-2019", "2019-2020", "2020-2021") #variante : trois rentrées avant les ventes
+
+#Les 24 communes de Nantes Métropole (codes Insee)
+codes_nm <- c("44009", "44018", "44020", "44024", "44026", "44035", "44047", "44074",
+              "44094", "44101", "44109", "44114", "44120", "44143", "44150", "44162",
+              "44166", "44171", "44172", "44190", "44194", "44198", "44204", "44215")
+```
+
+## Fonctions utilitaires
+
+Fonctions de mise en forme, palette et petits outils utilisés partout.
+
+```{r}
+pct <- function(b) 100 * (exp(b) - 1)    # effet exact en % d'un coefficient en log (cours, séance 3)
+
+# Nombres à la française dans les tableaux et les cartes
+nbsp <- " "
+num <- function(x, d = 3) {
+  x <- round(x, d); x[!is.na(x) & x == 0] <- 0
+  s <- formatC(x, format = "f", digits = d, decimal.mark = ",", big.mark = nbsp)
+  s <- gsub("-", "−", s)
+  s[is.na(x)] <- ""
+  s
+}
+ent <- function(x) ifelse(is.na(x), "", formatC(round(x), format = "d", big.mark = nbsp))
+nb  <- function(x) formatC(round(x), format = "d", big.mark = " ")
+fr  <- function(x, d = 1) gsub("-", "−", formatC(x, format = "f", digits = d, decimal.mark = ",", big.mark = " "))
+pc  <- function(x, d = 1) ifelse(is.na(x), "", paste0(num(x, d), nbsp, "\\%"))
+pv  <- function(p) ifelse(is.na(p), "", ifelse(p < 0.001, "< 0,001", ifelse(p < 0.1, num(p, 3), num(p, 2))))
+etoiles <- function(p) ifelse(p < 0.01, "***", ifelse(p < 0.05, "**", ifelse(p < 0.1, "*", "")))
+esc <- function(x) gsub("%", "\\\\%", gsub("&", "\\\\&", gsub("_", "\\\\_", x)))
+deux_lignes <- function(haut, bas) ifelse(haut == "", "", paste0(haut, "\\newline ", bas))
+virgule <- label_number(decimal.mark = ",", big.mark = nbsp)
+
+# Tableau au format du dossier : parts = largeur relative des colonnes
+tableau <- function(df, entetes, parts, align, taille = 9, gras_ligne = NULL, jaune = NULL) {
+  larg <- 16.0 * parts / sum(parts) - 0.42
+  t <- kbl(df, format = "latex", booktabs = TRUE, escape = FALSE, col.names = entetes, row.names = FALSE,
+           align = align, linesep = "") |>
+    kable_styling(font_size = taille, latex_options = "hold_position", position = "left") |>
+    row_spec(0, bold = TRUE, background = "#DCE6F2")
+  for (j in seq_along(larg)) t <- column_spec(t, j, width = sprintf("%.2fcm", larg[j]))
+  if (!is.null(jaune)) for (i in jaune) t <- row_spec(t, i, background = "#FFF2CC")
+  if (!is.null(gras_ligne)) for (i in gras_ligne) t <- row_spec(t, i, bold = TRUE)
+  t
+}
+
+# Palette et thèmes
+seq_bleu <- c("#deebf7", "#c6dbef", "#9ecae1", "#6baed6", "#4292c6", "#2171b5", "#084594")
+col_bleu <- "#2171b5"; col_orange <- "#e6550d"; col_vert <- "#31a354"; col_violet <- "#756bb1"
+col_gris <- "grey55"; bleu_clair <- "#9ecae1"
+div_bas <- "#2166ac"; div_mil <- "#f7f7f7"; div_haut <- "#b2182b"
+theme_carte <- function() {
+  theme_void(base_size = 10) +
+    theme(legend.position = "right",
+          plot.title = element_text(face = "bold", size = 11),
+          plot.subtitle = element_text(size = 8.5, colour = "grey25"),
+          plot.caption = element_text(size = 7, colour = "grey30", hjust = 0),
+          plot.margin = margin(8, 10, 8, 10),
+          plot.background = element_rect(fill = "white", colour = NA))
+}
+theme_fig <- function() {
+  theme_minimal(base_size = 10) +
+    theme(panel.grid.minor = element_blank(),
+          plot.title = element_text(face = "bold", size = 11),
+          plot.caption = element_text(hjust = 0, size = 7, colour = "grey30"),
+          plot.background = element_rect(fill = "white", colour = NA))
+}
+theme_graphique <- function() {
+  theme_fig() + theme(panel.grid.major.y = element_line(colour = "grey90"),
+                      axis.title = element_text(size = 9), legend.position = "bottom")
+}
+
+# Barre d'échelle et flèche du nord en Lambert-93 (une unité = un mètre)
+echelle_nord <- function(zone, long_m = 1000, taille = 1) {
+  bb <- st_bbox(zone)
+  x0 <- bb[["xmin"]] + 0.04 * (bb[["xmax"]] - bb[["xmin"]]); y0 <- bb[["ymin"]] + 0.03 * (bb[["ymax"]] - bb[["ymin"]])
+  h  <- 0.012 * (bb[["ymax"]] - bb[["ymin"]])
+  xn <- bb[["xmax"]] - 0.05 * (bb[["xmax"]] - bb[["xmin"]]); yn <- bb[["ymax"]] - 0.10 * (bb[["ymax"]] - bb[["ymin"]])
+  list(
+    annotate("rect", xmin = x0, xmax = x0 + long_m / 2, ymin = y0, ymax = y0 + h, fill = "black"),
+    annotate("rect", xmin = x0 + long_m / 2, xmax = x0 + long_m, ymin = y0, ymax = y0 + h, fill = "white", colour = "black", linewidth = 0.2),
+    annotate("text", x = x0 + long_m / 2, y = y0 + 3 * h, label = paste(long_m / 1000, "km"), size = 2.8 * taille),
+    annotate("segment", x = xn, xend = xn, y = yn, yend = yn + 6 * h, arrow = arrow(length = unit(2, "mm")), linewidth = 0.4),
+    annotate("text", x = xn, y = yn + 8 * h, label = "N", size = 3.2 * taille, fontface = "bold")
+  )
+}
+
+lire_l93 <- function(fichier) {
+  st_read(file.path(dir_raw, fichier), quiet = TRUE) |>
+    st_transform(crs = crs_l93) |>
+    st_make_valid()
+}
+
+# Journal du nombre de ventes après chaque étape (tableau 4)
+etapes <- data.frame(etape = character(), nantes = numeric(), metropole = numeric())
+etape <- function(lib, n_nantes, n_metro = NA) {
+  etapes <<- rbind(etapes, data.frame(etape = lib, nantes = n_nantes, metropole = n_metro))
+}
+```
+
+# Les données
+
+*Étape 2. Entrée : les fichiers de `raw_data/`. On vérifie leur présence, on lit chaque source, on la projette en Lambert-93 et on la nettoie. Sortie : périmètres, écoles avec leur IPS, ventes DVF filtrées, carreaux Filosofi.*
+
+Liens de téléchargement de chaque fichier.
+Les fichiers de Nantes Métropole et de l'Éducation nationale passent par l'API Explore v2.1 (voir TD 2), les contours IRIS par le service WFS de l'IGN.
+
+```{r}
+api_nm  <- "https://data.nantesmetropole.fr/api/explore/v2.1/catalog/datasets/"
+api_edu <- "https://data.education.gouv.fr/api/explore/v2.1/catalog/datasets/"
+wfs_ign <- "https://data.geopf.fr/wfs/ows?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&OUTPUTFORMAT=application/json&TYPENAMES="
+enc <- function(x) URLencode(x, reserved = TRUE)
+liste_nm   <- paste0("(", paste0("'", codes_nm, "'", collapse = ","), ")")
+liste_nm_q <- paste0("(", paste0('"', codes_nm, '"', collapse = ","), ")")
+
+sources <- tibble::tribble(
+  ~fichier, ~url,
+  "perimetres_scolaires_nantes.geojson", paste0(api_nm, "244400404_perimetres-scolaires-nantes/exports/geojson"),
+  "perimetres_scolaires_nantes_20200916.geojson", paste0(api_nm, "244400404_perimetres-scolaires-nantes/alternative_exports/244400404_perimetres_scolaires_nantes_20200916_geojson"),
+  "communes_nm.geojson", paste0(api_nm, "244400404_communes-nantes-metropole/exports/geojson"),
+  "quartiers_nantes.geojson", paste0(api_nm, "244400404_quartiers-de-la-ville-de-nantes/exports/geojson"),
+  "plum_info_surf_qpv.geojson", paste0(api_nm, "244400404_plum-info-surf/exports/geojson?where=", enc('libelle = "Quartier prioritaire de la ville (QPV)"')),
+  "gtfs_naolib.zip", paste0(api_nm, "244400404_transports_commun_naolib_nantes_metropole_gtfs/files/0cc0469a72de54ee045cb66d1a21de9e"),
+  "ips_ecoles_2016_2021_dep44.csv", paste0(api_edu, "fr-en-ips_ecoles_v2/exports/csv?delimiter=%3B&where=", enc('code_du_departement="044"')),
+  "ips_ecoles_2022plus_dep44.csv", paste0(api_edu, "fr-en-ips-ecoles-ap2022/exports/csv?delimiter=%3B&where=", enc('code_du_departement="44"')),
+  "annuaire_education_nantes_metropole.csv", paste0(api_edu, "fr-en-annuaire-education/exports/csv?delimiter=%3B&where=", enc(paste("code_commune IN", liste_nm_q))),
+  "iris_nantes_metropole.geojson", paste0(wfs_ign, "STATISTICALUNITS.IRIS:contours_iris&CQL_FILTER=", enc(paste("code_insee IN", liste_nm))),
+  "Filosofi2021_carreaux_200m_csv.zip", "https://www.insee.fr/fr/statistiques/fichier/8735162/Filosofi2021_carreaux_200m_csv.zip"
+) |>
+  bind_rows(tibble(fichier = sprintf("dvf_%d_dep44.csv.gz", 2021:2025),
+                   url = sprintf("https://files.data.gouv.fr/geo-dvf/latest/csv/%d/departements/44.csv.gz", 2021:2025)))
+
+if (params$telecharger) {
+  dir.create(dir_raw, recursive = TRUE, showWarnings = FALSE)
+  # le lien du fichier GTFS change à chaque nouvelle offre : on lit le lien courant dans l'API
+  gtfs_info <- jsonlite::fromJSON(paste0(api_nm, "244400404_transports_commun_naolib_nantes_metropole_gtfs/records?limit=1"))
+  sources$url[sources$fichier == "gtfs_naolib.zip"] <- gtfs_info$results$fichier$url
+  options(timeout = 3600)
+  for (i in seq_len(nrow(sources))) download.file(sources$url[i], file.path(dir_raw, sources$fichier[i]), mode = "wb", quiet = TRUE)
+}
+# Vérification : les 16 fichiers doivent être dans dir_raw, sinon le code s'arrête avec un message clair
+absents <- sources$fichier[!file.exists(file.path(dir_raw, sources$fichier))]
+if (length(absents) > 0) {
+  stop("Fichiers introuvables dans ", normalizePath(dir_raw, mustWork = FALSE), " : ",
+       paste(absents, collapse = ", "),
+       ". Vérifier le chemin dir_raw (partie Paramètres) ou passer telecharger: true dans l'en-tête.")
+}
+```
+
+```{r}
+# Communes et quartiers (data.nantesmetropole.fr, téléchargés le 24/09/2026), IRIS (IGN, 11/10/2026)
+communes <- lire_l93("communes_nm.geojson")
+nantes <- communes |> filter(id_insee == "44109")
+limite_nantes <- st_boundary(st_geometry(nantes))
+quartiers <- lire_l93("quartiers_nantes.geojson")
+iris <- lire_l93("iris_nantes_metropole.geojson") |> select(code_iris)
+```
+
+Les périmètres scolaires existent en deux versions : celle en vigueur à la rentrée 2026 et une version figée du 16/09/2020. On garde les périmètres élémentaires (P : groupe scolaire, E : élémentaire seule).
+
+```{r}
+perim_tous <- lire_l93("perimetres_scolaires_nantes.geojson")
+perim <- perim_tous |>
+  filter(type %in% c("P", "E")) |>
+  select(id_perim = idobj, nom_perim = lib, type_perim = type)
+
+perim20 <- lire_l93("perimetres_scolaires_nantes_20200916.geojson") |>
+  filter(type %in% c("P", "E")) |>
+  select(id_perim_2020 = idobj, nom_perim_2020 = lib)
+# Le périmètre de l'école élémentaire de la Chauvinière change de code (191P en 2020, 191M en 2026)
+perim20$id_perim_2020[perim20$id_perim_2020 == "191P"] <- "191M"
+
+# Périmètres créés entre les deux versions, et périmètres restés presque identiques
+recouvrement <- suppressWarnings(st_intersection(perim |> select(id_perim), perim20 |> select(id_perim_2020))) |>
+  mutate(surface = as.numeric(st_area(geometry))) |> st_drop_geometry()
+inchanges <- recouvrement |>
+  filter(id_perim == id_perim_2020) |>
+  left_join(perim |> mutate(s26 = as.numeric(st_area(geometry))) |> st_drop_geometry() |> select(id_perim, s26), by = "id_perim") |>
+  mutate(part = surface / s26)
+nouveaux <- setdiff(perim$id_perim, perim20$id_perim_2020)
+c(perimetres_2026 = nrow(perim), perimetres_2020 = nrow(perim20),
+  crees = length(nouveaux), quasi_identiques = sum(inchanges$part > 0.99))
+```
+
+69 périmètres en 2026 contre 64 en 2020 : 6 créés et 40 sont restés presque identiques.
+L'école de secteur est l'école publique élémentaire située dans le périmètre (jointure point dans polygone). Deux cas sont corrigés à la main d'après les noms : l'école Jean-Jaurès est située dans le périmètre du Boccage mais appartient au périmètre voisin « Frédureau - Jean Jaurès ».
+
+```{r}
+# Annuaire de l'éducation, filtré sur les 24 communes (data.education.gouv.fr, 11/10/2026)
+annuaire <- read_delim(file.path(dir_raw, "annuaire_education_nantes_metropole.csv"), delim = ";",
+                       show_col_types = FALSE, col_types = cols(.default = "c"))
+ecoles <- annuaire |>
+  filter(type_etablissement == "Ecole", ecole_elementaire == "1", etat == "OUVERT") |>
+  transmute(uai = identifiant_de_l_etablissement, nom_ecole = nom_etablissement,
+            statut = statut_public_prive, contrat = type_contrat_prive,
+            code_commune, commune = nom_commune,
+            rep = coalesce(appartenance_education_prioritaire, "Hors éducation prioritaire"),
+            date_ouverture = as.Date(date_ouverture),
+            longitude = as.numeric(longitude), latitude = as.numeric(latitude)) |>
+  st_as_sf(coords = c("longitude", "latitude"), crs = 4326) |>
+  st_transform(crs = crs_l93)
+publiques <- ecoles |> filter(statut == "Public")
+privees   <- ecoles |> filter(statut == "Privé", contrat == "CONTRAT D'ASSOCIATION TOUTES CLASSES")
+
+appariement <- st_join(perim, publiques |> filter(code_commune == "44109") |> select(uai, nom_ecole)) |>
+  st_drop_geometry()
+secteur_ecole <- appariement |>
+  filter(!(id_perim == "121C" & uai == "0440649S")) |>         # Boccage : on garde l'école Marie-Anne du Boccage
+  mutate(uai = if_else(id_perim == "451C", "0440649S", uai))    # Frédureau - Jean Jaurès : école Jean Jaurès
+secteur_ecole$nom_ecole[secteur_ecole$id_perim == "451C"] <- publiques$nom_ecole[publiques$uai == "0440649S"]
+stopifnot(nrow(secteur_ecole) == nrow(perim), !anyNA(secteur_ecole$uai), !any(duplicated(secteur_ecole$uai)))
+c(ecoles_de_secteur = nrow(secteur_ecole), privees_sous_contrat_nantes = sum(privees$code_commune == "44109"))
+```
+
+Chaque périmètre a bien une seule école publique. Nantes compte aussi 29 écoles privées sous contrat.
+
+L'IPS d'une école, pour une rentrée, porte sur ses anciens élèves de CM2 des cinq dernières années. La DEPP a changé de méthode à la rentrée 2022. Le traitement est l'IPS de la rentrée 2020, mesuré avant la première vente ; les autres mesures servent de variantes et de comparaison.
+
+```{r}
+# IPS des écoles de Loire-Atlantique, rentrées 2016 à 2021 et depuis 2022 (data.education.gouv.fr, 24/09/2026)
+lire_ips <- function(f) {
+  read_delim(file.path(dir_raw, f), delim = ";", show_col_types = FALSE, col_types = cols(.default = "c")) |>
+    transmute(rentree = rentree_scolaire, uai, ips = suppressWarnings(as.numeric(ips)))
+}
+ips_long <- bind_rows(lire_ips("ips_ecoles_2016_2021_dep44.csv"), lire_ips("ips_ecoles_2022plus_dep44.csv"))
+
+moy_rentrees <- function(x, r, rr) if (all(is.na(x[r %in% rr]))) NA_real_ else mean(x[r %in% rr], na.rm = TRUE)
+# Pour chaque école (code UAI), quatre mesures de l'IPS :
+#   ips_moy  = IPS de la rentrée 2020 : le TRAITEMENT du modèle principal
+#   ips_2224 = moyenne 2022-2024, ips_1820 = moyenne 2018-2020 : variantes (tableau 16)
+#   ips_2016 = IPS de la rentrée 2016 : COMPARAISON, à la place de l'IPS 2020 dans M7 (tableau 14)
+ips_ecole <- ips_long |>
+  group_by(uai) |>
+  summarise(ips_moy  = moy_rentrees(ips, rentree, rentrees_ips),           # traitement : rentrée 2020
+            ips_2224 = moy_rentrees(ips, rentree, rentrees_ips_pendant),   # variante : pendant les ventes
+            ips_1820 = moy_rentrees(ips, rentree, rentrees_ips_1820),      # variante : trois rentrées avant
+            ips_2016 = ips[rentree == "2016-2017"][1])                     # comparaison (tableau 14)
+publiques <- publiques |> left_join(ips_ecole, by = "uai")
+privees <- privees |> left_join(ips_ecole, by = "uai")
+
+secteurs <- secteur_ecole |>
+  left_join(st_drop_geometry(publiques) |> select(uai, rep, date_ouverture, ips_moy, ips_2224, ips_1820, ips_2016), by = "uai")
+ref_ips <- secteurs |> filter(!is.na(ips_moy))
+# Moyenne et écart-type de l'IPS 2020 sur les 61 écoles de secteur : s_ips = 22,9 points.
+# Ils servent à centrer-réduire l'IPS (ips_std, étape 4) : un coefficient se lit alors « pour un écart-type d'IPS ».
+m_ips <- mean(ref_ips$ips_moy); s_ips <- sd(ref_ips$ips_moy)
+# chaque variante est centrée-réduite sur les écoles de secteur qui l'ont
+m_ips2224 <- mean(secteurs$ips_2224, na.rm = TRUE); s_ips2224 <- sd(secteurs$ips_2224, na.rm = TRUE)
+m_ips1820 <- mean(secteurs$ips_1820, na.rm = TRUE); s_ips1820 <- sd(secteurs$ips_1820, na.rm = TRUE)
+m_ips16 <- mean(secteurs$ips_2016, na.rm = TRUE); s_ips16 <- sd(secteurs$ips_2016, na.rm = TRUE)
+
+# IPS de chaque rentrée, centré-réduit rentrée par rentrée (variante « rentrée précédant la vente »)
+ips_par_rentree <- ips_long |>
+  filter(uai %in% secteurs$uai) |>
+  group_by(rentree) |>
+  mutate(ips_z = (ips - mean(ips, na.rm = TRUE)) / sd(ips, na.rm = TRUE)) |>
+  ungroup() |>
+  select(uai, rentree, ips_z)
+sans_ips <- secteurs |> filter(is.na(ips_moy))
+
+# Chiffres cités : IPS de 65,7 à 146,8, écart-type 22,9 ; écoles REP et REP+ à 76,1 en moyenne contre 117,1.
+rep_ <- ref_ips$rep %in% c("REP", "REP+")
+round(c(ecoles_avec_ips = nrow(ref_ips), sans_ips = nrow(sans_ips), minimum = min(ref_ips$ips_moy),
+        maximum = max(ref_ips$ips_moy), moyenne = m_ips, ecart_type = s_ips,
+        ecoles_rep = sum(secteurs$rep == "REP"), ecoles_rep_plus = sum(secteurs$rep == "REP+"),
+        ips_moyen_rep = mean(ref_ips$ips_moy[rep_]), ips_moyen_autres = mean(ref_ips$ips_moy[!rep_]),
+        variation_abs_2020_2224 = mean(abs(ref_ips$ips_2224 - ref_ips$ips_moy), na.rm = TRUE),
+        ips_moyen_prive_nantes = mean(privees$ips_moy[privees$code_commune == "44109"], na.rm = TRUE)), 1)
+```
+
+61 écoles de secteur ont un IPS en 2020, de 65,7 à 146,8 ; un écart-type vaut 22,9 points. Les 18 écoles en éducation prioritaire (3 en REP, 15 en REP+) sont à 76,1 en moyenne, les autres à 117,1. Entre 2020 et 2022-2024, l'IPS d'une école bouge de 5,1 points en moyenne. Les écoles privées sous contrat de Nantes sont à 129,0.
+
+Un fichier DVF compte une ligne par bien et par disposition. On reconstruit chaque vente, puis on applique les filtres du tableau 4. Les prix au m2 aberrants sont retirés sous le 1^er^ et au-dessus du 99^e^ centile, calculés par type de logement et séparément pour Nantes et pour les autres communes.
+
+```{r}
+# DVF géolocalisées (DGFiP, Etalab), fichiers du 18/05/2026 téléchargés le 11/10/2026, un par année
+# Chaque appel à etape() enregistre le nombre de ventes restant après un filtre : c'est le tableau 4.
+# Les filtres : ventes simples, un seul logement, coordonnées et prix renseignés, surface >= 9 m², doublons, prix extrêmes.
+dvf_brut <- bind_rows(lapply(2021:2025, function(a) {
+  read_csv(file.path(dir_raw, sprintf("dvf_%d_dep44.csv.gz", a)), col_types = cols(.default = "c"), progress = FALSE)
+})) |>
+  filter(code_commune %in% codes_nm)
+etape("Lignes DVF brutes (2021-2025)", sum(dvf_brut$code_commune == "44109"), nrow(dvf_brut))
+
+# Une ligne par mutation
+terrain <- dvf_brut |>
+  filter(!is.na(nature_culture)) |>
+  distinct(id_mutation, id_parcelle, nature_culture, surface_terrain) |>
+  group_by(id_mutation) |>
+  summarise(terrain = sum(as.numeric(surface_terrain), na.rm = TRUE))
+mutations <- dvf_brut |>
+  group_by(id_mutation) |>
+  summarise(nature = first(nature_mutation), date = as.Date(first(date_mutation)),
+            code_commune = first(code_commune), commune = first(nom_commune),
+            valeur = as.numeric(first(valeur_fonciere)), n_valeurs = n_distinct(valeur_fonciere),
+            n_logements = sum(type_local %in% c("Appartement", "Maison")),
+            n_locaux_activite = sum(type_local %in% "Local industriel. commercial ou assimilé"),
+            n_dependances = sum(type_local %in% "Dépendance")) |>
+  left_join(terrain, by = "id_mutation") |>
+  mutate(terrain = coalesce(terrain, 0))
+compter <- function(d) c(sum(d$code_commune == "44109"), nrow(d))
+etape("Mutations distinctes", compter(mutations)[1], compter(mutations)[2])
+mutations <- filter(mutations, nature == "Vente")
+etape("Ventes simples (hors VEFA, échanges, adjudications)", compter(mutations)[1], compter(mutations)[2])
+mutations <- filter(mutations, n_logements == 1, n_locaux_activite == 0, n_valeurs == 1)
+etape("Un seul logement, sans local d'activité", compter(mutations)[1], compter(mutations)[2])
+
+# Caractéristiques du logement vendu
+logements <- dvf_brut |>
+  filter(type_local %in% c("Appartement", "Maison")) |>
+  transmute(id_mutation, id_parcelle, type_local, surface = as.numeric(surface_reelle_bati),
+            pieces = as.integer(nombre_pieces_principales),
+            longitude = as.numeric(longitude), latitude = as.numeric(latitude)) |>
+  distinct(id_mutation, .keep_all = TRUE)
+ventes <- inner_join(mutations, logements, by = "id_mutation") |>
+  filter(!is.na(longitude), !is.na(latitude), !is.na(valeur), valeur > 0)
+etape("Coordonnées et prix renseignés", compter(ventes)[1], compter(ventes)[2])
+ventes <- ventes |>
+  filter(!is.na(surface), surface >= surf_min, !is.na(pieces), pieces >= 1) |>
+  mutate(prix_m2 = valeur / surface)
+etape(sprintf("Surface d'au moins %d m² et au moins une pièce", surf_min), compter(ventes)[1], compter(ventes)[2])
+ventes <- distinct(ventes, date, valeur, surface, longitude, latitude, .keep_all = TRUE)
+etape("Doublons retirés (même date, prix, surface et position)", compter(ventes)[1], compter(ventes)[2])
+
+# Prix au m² aberrants : centiles 1 et 99 par type de logement et par zone
+ventes <- ventes |> mutate(zone_prix = if_else(code_commune == "44109", "Nantes", "Autres communes"))
+bornes <- ventes |>
+  group_by(zone_prix, type_local) |>
+  summarise(prix_min = quantile(prix_m2, p_bas), prix_max = quantile(prix_m2, p_haut))
+ventes <- ventes |>
+  left_join(bornes, by = c("zone_prix", "type_local")) |>
+  filter(prix_m2 >= prix_min, prix_m2 <= prix_max) |>
+  select(-prix_min, -prix_max)
+etape("Prix au m² entre les centiles 1 et 99", compter(ventes)[1], compter(ventes)[2])
+
+ventes <- ventes |>
+  st_as_sf(coords = c("longitude", "latitude"), crs = 4326, remove = FALSE) |>
+  st_transform(crs = crs_l93)
+```
+
+Filosofi donne, pour chaque carreau habité de 200 m, le nombre d'habitants, leurs niveaux de vie, les ménages pauvres, les logements sociaux et l'âge du bâti. Chaque carreau est reconstruit à partir de son coin inférieur gauche, lu dans son identifiant (EPSG:3035), puis passé en Lambert-93.
+
+```{r}
+# Insee, Filosofi 2021, carreaux de 200 m (publié le 12/02/2026, téléchargé le 11/10/2026)
+tmp_filo <- tempfile(); dir.create(tmp_filo)
+unzip(file.path(dir_raw, "Filosofi2021_carreaux_200m_csv.zip"), files = "carreaux_200m_met.csv", exdir = tmp_filo)
+vars_filo <- c("idcar_200m", "i_est_200", "ind", "men", "men_pauv", "ind_snv", "log_av45", "log_ap90", "log_soc")
+filo <- fread(file.path(tmp_filo, "carreaux_200m_met.csv"), select = vars_filo)
+unlink(tmp_filo, recursive = TRUE)
+
+# On ne garde que les carreaux autour de la métropole
+filo[, `:=`(n_3035 = as.numeric(str_match(idcar_200m, "N(\\d+)E")[, 2]),
+            e_3035 = as.numeric(str_match(idcar_200m, "E(\\d+)$")[, 2]))]
+bb_nm <- st_bbox(st_transform(st_buffer(st_union(communes), 1000), 3035))
+filo <- filo[e_3035 >= bb_nm[["xmin"]] - 200 & e_3035 <= bb_nm[["xmax"]] &
+             n_3035 >= bb_nm[["ymin"]] - 200 & n_3035 <= bb_nm[["ymax"]]]
+
+filo$geometry <- st_sfc(lapply(seq_len(nrow(filo)), function(i) {
+  x <- filo$e_3035[i]; y <- filo$n_3035[i]
+  st_polygon(list(matrix(c(x, y, x + 200, y, x + 200, y + 200, x, y + 200, x, y), ncol = 2, byrow = TRUE)))
+}), crs = 3035)
+carreaux <- st_as_sf(as.data.frame(filo)) |>
+  st_transform(crs = crs_l93) |>
+  st_filter(st_union(communes)) |>
+  mutate(id_carreau = idcar_200m,
+         carreau_impute = i_est_200,
+         nv_moyen = ind_snv / ind,                # niveau de vie annuel moyen par habitant (euros)
+         tx_pauvrete = men_pauv / men,            # part des ménages pauvres
+         part_soc = pmin(log_soc / men, 1),       # part de logements sociaux
+         part_av45 = log_av45 / men,              # part de logements construits avant 1945
+         part_ap90 = log_ap90 / men) |>           # part de logements construits après 1990
+  select(id_carreau, carreau_impute, ind, ind_snv, nv_moyen, tx_pauvrete, part_soc, part_av45, part_ap90)
+rm(filo)
+```
+
+Le niveau de vie d'une personne est le revenu disponible de son ménage divisé par le nombre d'unités de consommation : un revenu par personne, en euros de 2021.
+
+# Les variables spatiales
+
+*Étape 3. On rattache chaque vente à son périmètre, à son école de secteur et à l'IPS de cette école, on construit les frontières entre périmètres, puis on calcule les distances et les variables de voisinage. Sortie : la table `ventes` enrichie.*
+
+La chaîne de rattachement est : vente (point) → périmètre scolaire (point dans polygone) → école de secteur → IPS (code UAI). Une vente est à affectation stable quand elle se trouve dans un périmètre de même code en 2020 et en 2026.
+
+```{r}
+# Jointure spatiale « point dans polygone » (st_join) : chaque vente reçoit le code de son périmètre 2026
+# (id_perim) et celui de 2020 (id_perim_2020). affectation_stable = 1 si les deux codes sont identiques.
+# La moyenne affichée à la fin du chunk (0,84) donne les 84 % de ventes à affectation stable.
+# Le périmètre donne ensuite l'école (uai_secteur) et l'école donne son IPS (ips_secteur).
+ventes <- ventes |> mutate(nantes = as.integer(code_commune == "44109"))
+v_perim <- st_join(ventes |> filter(nantes == 1) |> select(id_mutation), perim |> select(id_perim, nom_perim)) |>
+  st_drop_geometry() |> distinct(id_mutation, .keep_all = TRUE)
+v_perim20 <- st_join(ventes |> filter(nantes == 1) |> select(id_mutation), perim20 |> select(id_perim_2020)) |>
+  st_drop_geometry() |> distinct(id_mutation, .keep_all = TRUE)
+ventes <- ventes |>
+  left_join(v_perim, by = "id_mutation") |>
+  left_join(v_perim20, by = "id_mutation") |>
+  mutate(affectation_stable = as.integer(!is.na(id_perim) & !is.na(id_perim_2020) & id_perim == id_perim_2020))
+
+ventes <- ventes |>
+  left_join(secteurs |> select(id_perim, uai_secteur = uai, rep, ips_secteur = ips_moy, ips_2224, ips_1820, ips_2016),
+            by = "id_perim") |>
+  mutate(annee = as.integer(format(date, "%Y")),
+         rentree = paste0(annee - 1, "-", annee)) |>                 # rentrée en cours ou précédant la vente
+  left_join(ips_par_rentree |> rename(uai_secteur = uai, ips_annee_z = ips_z), by = c("uai_secteur", "rentree"))
+etape("Situées dans un périmètre élémentaire de 2026", sum(!is.na(ventes$id_perim)))
+mean(ventes$affectation_stable[!is.na(ventes$id_perim)])
+```
+
+84 % des ventes nantaises sont à affectation stable.
+
+Une frontière est la portion de limite commune à deux périmètres voisins. Les polygones ont été dessinés séparément et s'écartent de quelques mètres : on garde la partie de la limite du premier située à moins de 5 m du second, sans les contacts de moins de 50 m. Chaque vente est rattachée à la plus proche des frontières de son propre périmètre.
+
+```{r}
+# Une frontière = morceau de limite commun à deux périmètres voisins.
+# st_is_within_distance trouve les paires de périmètres qui se touchent (à 5 m près), st_intersection extrait
+# la limite commune, puis on retire les contacts de moins de 50 m.
+# Résultat : 166 frontières (objet `frontieres`), avec l'écart d'IPS entre les deux écoles (ecart_ips) :
+# 11,2 points en médiane, plus de 20 points pour 45 frontières (affiché à la fin du chunk).
+construire_frontieres <- function(perimetres, tol, lmin) {
+  voisins <- st_is_within_distance(perimetres, perimetres, dist = tol)
+  paires <- bind_rows(lapply(seq_along(voisins), function(i) {
+    j <- voisins[[i]][voisins[[i]] > i]
+    if (length(j) > 0) tibble(i = i, j = j)
+  }))
+  bind_rows(lapply(seq_len(nrow(paires)), function(k) {
+    a <- perimetres[paires$i[k], ]; b <- perimetres[paires$j[k], ]
+    l <- suppressWarnings(st_intersection(st_boundary(st_geometry(a)), st_buffer(st_geometry(b), tol)))
+    l <- st_collection_extract(l, "LINESTRING")
+    if (length(l) > 0) st_sf(id_a = a$id_perim, id_b = b$id_perim, geometry = st_union(l))
+  })) |>
+    mutate(long_m = as.numeric(st_length(geometry))) |>
+    filter(long_m >= lmin)
+}
+frontieres <- construire_frontieres(perim, tol_front, long_min) |>
+  mutate(id_frontiere = paste(pmin(id_a, id_b), pmax(id_a, id_b), sep = "_")) |>
+  left_join(secteurs |> select(id_a = id_perim, ips_a = ips_moy), by = "id_a") |>
+  left_join(secteurs |> select(id_b = id_perim, ips_b = ips_moy), by = "id_b") |>
+  mutate(ecart_ips = abs(ips_a - ips_b))
+
+# Pour chaque vente : distance à toutes les frontières de SON périmètre (les autres sont mises à Inf),
+# puis on garde la plus proche. On obtient :
+#   dist_frontiere (m) : sert à définir la bande de 200 m
+#   id_frontiere       : sert d'effet fixe dans M6 et M7
+#   id_perim_voisin    : le périmètre d'en face
+# cote_haut = 1 si l'école de la vente a l'IPS le plus élevé des deux ; dist_signee est positive de ce côté.
+rattacher_frontiere <- function(pts) {
+  D <- matrix(as.numeric(st_distance(pts, frontieres)), nrow = nrow(pts))
+  borde <- outer(pts$id_perim, frontieres$id_a, "==") | outer(pts$id_perim, frontieres$id_b, "==")
+  D[!borde] <- Inf
+  k <- max.col(-D, ties.method = "first")
+  pts$dist_frontiere <- D[cbind(seq_len(nrow(D)), k)]
+  pts$id_frontiere <- frontieres$id_frontiere[k]
+  pts$id_perim_voisin <- if_else(frontieres$id_a[k] == pts$id_perim, frontieres$id_b[k], frontieres$id_a[k])
+  pts
+}
+v_front <- rattacher_frontiere(ventes |> filter(!is.na(id_perim)) |> select(id_mutation, id_perim)) |>
+  st_drop_geometry() |> select(-id_perim)
+ventes <- ventes |>
+  left_join(v_front, by = "id_mutation") |>
+  left_join(secteurs |> select(id_perim_voisin = id_perim, ips_voisin = ips_moy), by = "id_perim_voisin") |>
+  mutate(cote_haut = as.integer(ips_secteur > ips_voisin),
+         dist_signee = if_else(cote_haut == 1, dist_frontiere, -dist_frontiere))
+
+c(frontieres = nrow(frontieres), longueur_mediane_m = round(median(frontieres$long_m)),
+  ecart_ips_median = round(median(frontieres$ecart_ips, na.rm = TRUE), 1),
+  ecart_plus_de_20 = sum(frontieres$ecart_ips > 20, na.rm = TRUE))
+```
+
+166 frontières, longues de 718 m en médiane. L'écart d'IPS entre les deux écoles est de 11,2 points en médiane et dépasse 20 points pour 45 frontières.
+
+Les autres variables du lieu : distances (en mètres, grâce au Lambert-93), quartier prioritaire, IRIS et revenu du voisinage.
+
+```{r}
+# Variables du lieu. Comme tout est en Lambert-93, st_distance donne des mètres.
+# st_nearest_feature trouve l'objet le plus proche (école privée, arrêt de tram ou busway).
+# meme_ecole = 1 si l'école publique la plus proche est l'école de secteur (environ 7 ventes sur 10).
+# Distance à l'école de secteur
+idx_ecole <- match(ventes$uai_secteur, publiques$uai)
+ventes$dist_ecole <- NA_real_
+ok <- !is.na(idx_ecole)
+ventes$dist_ecole[ok] <- as.numeric(st_distance(ventes[ok, ], publiques[idx_ecole[ok], ], by_element = TRUE))
+
+# École publique la plus proche : est-ce l'école de secteur ? (pourquoi on reste sur Nantes)
+ventes$meme_ecole <- as.integer(publiques$uai[st_nearest_feature(ventes, publiques)] == ventes$uai_secteur)
+
+# École privée sous contrat la plus proche
+ventes$dist_prive <- as.numeric(st_distance(ventes, privees[st_nearest_feature(ventes, privees), ], by_element = TRUE))
+
+# Tramway (lignes 1 à 3) et busway (lignes 4 et 5), à partir du GTFS Naolib (24/09/2026)
+tmp_gtfs <- tempfile(); dir.create(tmp_gtfs)
+unzip(file.path(dir_raw, "gtfs_naolib.zip"), files = c("routes.txt", "trips.txt", "stop_times.txt", "stops.txt", "shapes.txt"), exdir = tmp_gtfs)
+routes <- fread(file.path(tmp_gtfs, "routes.txt"))
+trips <- fread(file.path(tmp_gtfs, "trips.txt"), select = c("route_id", "trip_id", "shape_id"))
+stop_times <- fread(file.path(tmp_gtfs, "stop_times.txt"), select = c("trip_id", "stop_id"))
+stops <- fread(file.path(tmp_gtfs, "stops.txt"))
+shapes <- fread(file.path(tmp_gtfs, "shapes.txt"))
+unlink(tmp_gtfs, recursive = TRUE)
+lignes_struct <- routes[route_short_name %in% c("1", "2", "3", "4", "5")]
+quais <- unique(stop_times[trip_id %in% trips[route_id %in% lignes_struct$route_id, trip_id], stop_id])
+arrets_struct <- stops[stop_id %in% unique(stops[stop_id %in% quais, parent_station])] |>
+  st_as_sf(coords = c("stop_lon", "stop_lat"), crs = 4326) |>
+  st_transform(crs = crs_l93)
+rm(stop_times)
+ventes$dist_tc <- as.numeric(st_distance(ventes, arrets_struct[st_nearest_feature(ventes, arrets_struct), ], by_element = TRUE))
+# tracé des lignes, pour la carte 1
+formes <- unique(trips[route_id %in% lignes_struct$route_id, .(route_id, shape_id)])
+lignes_tc <- shapes[shape_id %in% formes$shape_id][order(shape_id, shape_pt_sequence)] |>
+  st_as_sf(coords = c("shape_pt_lon", "shape_pt_lat"), crs = 4326) |>
+  group_by(shape_id) |> summarise(do_union = FALSE) |> st_cast("LINESTRING") |>
+  left_join(as.data.frame(formes), by = "shape_id") |>
+  left_join(as.data.frame(routes[, .(route_id, mode = ifelse(route_type == 0, "Tramway", "Busway"))]), by = "route_id") |>
+  st_transform(crs = crs_l93)
+
+# Centre-ville (arrêt Commerce) et limite de la commune
+centre <- stops[stop_name == "Commerce" & location_type == 1] |>
+  st_as_sf(coords = c("stop_lon", "stop_lat"), crs = 4326) |> st_transform(crs = crs_l93)
+ventes$dist_centre <- as.numeric(st_distance(ventes, centre))
+ventes$dist_limite_com <- as.numeric(st_distance(ventes, limite_nantes))
+
+# Quartiers prioritaires (annexes du PLUm, 24/09/2026), quartier et IRIS : point dans polygone
+annexes <- lire_l93("plum_info_surf_qpv.geojson")
+zones_qpv <- filter(annexes, libelle == "Quartier prioritaire de la ville (QPV)")
+ventes$qpv <- as.integer(lengths(st_intersects(ventes, zones_qpv)) > 0)
+premier <- function(liste, valeurs) valeurs[vapply(liste, function(x) if (length(x)) x[1] else NA_integer_, integer(1))]
+ventes$quartier <- premier(st_intersects(ventes, quartiers), quartiers$nom)
+ventes$code_iris <- premier(st_intersects(ventes, iris), iris$code_iris)
+
+# Revenu du voisinage : carreau Filosofi de la vente
+v_car <- st_join(ventes |> select(id_mutation), carreaux |> select(id_carreau, carreau_impute, nv_moyen, tx_pauvrete, part_soc, part_av45, part_ap90)) |>
+  st_drop_geometry() |> distinct(id_mutation, .keep_all = TRUE)
+ventes <- ventes |> left_join(v_car, by = "id_mutation")
+
+# Variante : niveau de vie moyen à moins de 500 m, pondéré par la population
+centres_car <- st_centroid(carreaux |> select(ind, ind_snv))
+xy <- st_coordinates(ventes)
+ventes$id_point <- as.integer(factor(paste(round(xy[, 1], 1), round(xy[, 2], 1))))
+points_uniques <- ventes |> group_by(id_point) |> slice(1) |> ungroup() |> select(id_point)
+voisins_500 <- st_is_within_distance(points_uniques, centres_car, dist = rayon_voisinage)
+points_uniques$nv_500m <- vapply(voisins_500, function(k) if (length(k)) sum(centres_car$ind_snv[k]) / sum(centres_car$ind[k]) else NA_real_, numeric(1))
+ventes <- ventes |> left_join(st_drop_geometry(points_uniques), by = "id_point")
+```
+
+# La base et les échantillons
+
+*Étape 4. On assemble la base finale (une ligne = une vente), on crée les variables du modèle (log du prix, IPS centré-réduit, trimestre) et on définit l'échantillon principal et la bande de 200 m. Sortie : `base`, `est` et `est200`.*
+
+```{r}
+# Variables du modèle :
+#   lprix = log du prix au m² (variable expliquée) ; lsurf = log de la surface
+#   ips_std = (IPS 2020 - moyenne) / écart-type : +1 = un écart-type, soit 22,9 points
+#   tc100, prive100 : distances en centaines de mètres ; centre_km : en km
+#   l_nv = log du niveau de vie du carreau Filosofi ; l_nv500 : même chose dans un rayon de 500 m
+#   trimestre : sert d'effet fixe de temps
+# Échantillons :
+#   echantillon_principal = Nantes, dans un périmètre, école avec IPS 2020, affectation stable, carreau habité (20 601 ventes)
+#   bande200 = échantillon principal ET à moins de 200 m d'une frontière (15 152 ventes)
+base <- ventes |>
+  mutate(
+    id_vente = sprintf("V%05d", row_number()),
+    trimestre = paste0(annee, "T", (as.integer(format(date, "%m")) - 1) %/% 3 + 1),
+    lprix = log(prix_m2),
+    lsurf = log(surface),
+    pieces_c = factor(pmin(pieces, 5), levels = 1:5, labels = c("1", "2", "3", "4", "5+")),
+    maison = as.integer(type_local == "Maison"),
+    dependance = as.integer(n_dependances > 0),
+    familial = as.integer(pieces >= 3),
+    lterrain = if_else(maison == 1, log1p(terrain), 0),
+    ips_std = (ips_secteur - m_ips) / s_ips,
+    ips2224_std = (ips_2224 - m_ips2224) / s_ips2224,
+    ips1820_std = (ips_1820 - m_ips1820) / s_ips1820,
+    ips2016_std = (ips_2016 - m_ips16) / s_ips16,
+    rep_dum = as.integer(rep %in% c("REP", "REP+")),
+    prive_proche = as.integer(dist_prive < dist_prive_proche),
+    tc100 = dist_tc / 100, ecole100 = dist_ecole / 100,
+    prive100 = dist_prive / 100, centre_km = dist_centre / 1000,
+    l_nv = log(nv_moyen), l_nv500 = log(nv_500m),
+    quartier = if_else(is.na(quartier), "Hors Nantes", quartier),
+    x_l93 = st_coordinates(geometry)[, 1], y_l93 = st_coordinates(geometry)[, 2]
+  ) |>
+  mutate(avec_ips = as.integer(!is.na(ips_secteur)),
+         echantillon_principal = as.integer(nantes == 1 & !is.na(id_perim) & avec_ips == 1 & affectation_stable == 1 & !is.na(nv_moyen)),
+         bande200 = as.integer(echantillon_principal == 1 & dist_frontiere <= bande))
+etape("École de secteur avec un IPS à la rentrée 2020", sum(base$nantes == 1 & !is.na(base$id_perim) & base$avec_ips == 1))
+etape("Affectation identique en 2020 et en 2026", sum(base$nantes == 1 & !is.na(base$id_perim) & base$avec_ips == 1 & base$affectation_stable == 1))
+etape("Dans un carreau Filosofi habité : échantillon principal", sum(base$echantillon_principal))
+etape(sprintf("Échantillon de la comparaison aux frontières : à moins de %d m d'une frontière", bande), sum(base$bande200))
+
+est <- base |> filter(echantillon_principal == 1)
+est200 <- base |> filter(bande200 == 1)
+
+# Frontières qui portent l'identification : des ventes des deux côtés, deux IPS différents
+fr_identif <- st_drop_geometry(est200) |>
+  group_by(id_frontiere) |>
+  summarise(n = n(), n_cotes = n_distinct(id_perim), sd_ips = sd(ips_std)) |>
+  mutate(identifiante = n_cotes == 2 & coalesce(sd_ips, 0) > 0)
+c(frontieres_deux_cotes = sum(fr_identif$identifiante), ventes_sur_ces_frontieres = sum(fr_identif$n[fr_identif$identifiante]),
+  part_qpv = round(mean(est$qpv), 3), part_prive_proche = round(mean(est$prive_proche), 3))
+```
+
+20 601 ventes dans l'échantillon principal, dont 15 152 dans la bande de 200 m. 88 frontières ont des ventes des deux côtés (12 097 ventes). 4,5 % des ventes sont en QPV et 34 % à moins de 400 m d'une école privée.
+
+**Tableau 4.** Nombre de ventes après chaque étape
+
+```{r}
+#| echo: false
+df <- tibble(n = seq_len(nrow(etapes)), etape = esc(etapes$etape),
+             nantes = ent(etapes$nantes), metropole = ifelse(is.na(etapes$metropole), "–", ent(etapes$metropole)))
+tableau(df, c("N°", "Étape", "Nantes", "Métropole"), c(0.6, 6.4, 1.5, 1.5), c("c", "l", "r", "r"))
+```
+
+**Figure 1.** De la ligne DVF à la base finale
+
+```{r}
+#| fig-height: 5.4
+chaine <- tibble(
+  y = c(11.2, 9.5, 7.8, 6.1, 4.4, 2.7, 1.0),
+  texte = c(
+    sprintf("DVF géolocalisées, ventes 2021 à 2025\n%s lignes dans la métropole, dont %s à Nantes", nb(etapes$metropole[1]), nb(etapes$nantes[1])),
+    sprintf("Une ligne par vente, après les filtres du tableau des étapes\n%s ventes dans la métropole, dont %s à Nantes (points en Lambert-93)", nb(etapes$metropole[8]), nb(etapes$nantes[8])),
+    sprintf("Périmètre scolaire de 2026 et de 2020\npoint dans polygone : %s ventes nantaises dans un périmètre", nb(etapes$nantes[9])),
+    "École publique de secteur\ncorrespondance périmètre → école, par son code UAI",
+    sprintf("IPS de l'école de secteur\njointure par le code UAI : %s ventes avec un IPS", nb(etapes$nantes[10])),
+    "Variables du lieu\ndistances en mètres ; carreau, IRIS, QPV : point dans polygone",
+    sprintf("Base finale : une ligne = une vente\n%s ventes ; échantillon principal : %s ; bande de %d m : %s",
+            nb(nrow(base)), nb(sum(base$echantillon_principal)), bande, nb(sum(base$bande200)))),
+  fond = c(rep("#deebf7", 6), "#9ecae1"))
+ajouts <- tibble(
+  y = c(7.8, 6.1, 4.4, 2.7),
+  texte = c(sprintf("Périmètres scolaires\n%d élémentaires en 2026, %d en 2020", nrow(perim), nrow(perim20)),
+            sprintf("Annuaire de l'éducation\n%d écoles publiques à Nantes", sum(publiques$code_commune == "44109")),
+            "IPS des écoles (DEPP)\nrentrées 2016 à 2024 (traitement : 2020)",
+            "Filosofi, IRIS, GTFS,\nQPV (annexes du PLUm)"))
+schema <- ggplot() +
+  geom_segment(data = tibble(y = chaine$y[-7] - 0.55, yend = chaine$y[-1] + 0.55), aes(x = 3.4, xend = 3.4, y = y, yend = yend),
+               arrow = arrow(length = unit(2.2, "mm"), type = "closed"), colour = "grey35", linewidth = 0.5) +
+  geom_segment(data = ajouts, aes(x = 7.05, xend = 6.45, y = y, yend = y),
+               arrow = arrow(length = unit(2.2, "mm"), type = "closed"), colour = col_orange, linewidth = 0.5) +
+  geom_rect(data = chaine, aes(xmin = 0.3, xmax = 6.45, ymin = y - 0.55, ymax = y + 0.55, fill = fond), colour = "grey40", linewidth = 0.3) +
+  geom_text(data = chaine, aes(x = 3.4, y = y, label = texte), size = 3, lineheight = 1.05) +
+  geom_rect(data = ajouts, aes(xmin = 7.05, xmax = 10.2, ymin = y - 0.5, ymax = y + 0.5), fill = "#fee6ce", colour = col_orange, linewidth = 0.3) +
+  geom_text(data = ajouts, aes(x = 8.625, y = y, label = texte), size = 2.9, lineheight = 1.05) +
+  scale_fill_identity() +
+  coord_cartesian(xlim = c(0.2, 10.3), ylim = c(0.35, 11.85), expand = FALSE) +
+  labs(title = "De la ligne DVF à la base finale : une ligne = une vente",
+       caption = "À gauche, la chaîne de rattachement ; à droite, les bases ajoutées à chaque étape. Effectifs : tableau des étapes.") +
+  theme_void(base_size = 10) +
+  theme(plot.title = element_text(face = "bold", size = 11), plot.caption = element_text(size = 7, colour = "grey30", hjust = 0),
+        plot.margin = margin(8, 10, 8, 10), plot.background = element_rect(fill = "white", colour = NA))
+schema
+```
+
+# Analyse descriptive et cartes
+
+*Étape 5. Statistiques descriptives, distributions et cartes du dossier, affichées dans le document rendu.*
+
+```{r}
+vars_desc <- c("prix_m2", "valeur", "surface", "pieces", "maison", "ips_secteur", "nv_moyen", "part_soc", "dist_frontiere",
+               "dist_ecole", "dist_prive", "dist_tc", "dist_centre", "qpv")
+decrire <- function(d, nom) {
+  st_drop_geometry(d) |> select(all_of(vars_desc)) |>
+    pivot_longer(everything(), names_to = "variable") |>
+    group_by(variable) |>
+    summarise(moyenne = mean(value, na.rm = TRUE), ecart_type = sd(value, na.rm = TRUE), mediane = median(value, na.rm = TRUE)) |>
+    mutate(echantillon = nom)
+}
+# Tableau 5 : moyenne, écart-type et médiane de chaque variable, dans l'échantillon principal et dans la bande.
+# diff_normalisee = (moyenne bande - moyenne principal) / écart-type principal ; |d| < 0,25 = écart faible.
+# Exemple : prix au m² moyen de 3 845 € (principal) contre 3 874 € (bande), surface moyenne de 66 m².
+desc_comp <- bind_rows(decrire(est, "principal"), decrire(est200, "bande")) |>
+  pivot_wider(names_from = echantillon, values_from = c(moyenne, ecart_type, mediane)) |>
+  mutate(diff_normalisee = (moyenne_bande - moyenne_principal) / ecart_type_principal) |>
+  arrange(match(variable, vars_desc))
+```
+
+La bande ressemble à l'échantillon principal : seule la distance à la frontière diffère vraiment (−0,48), par construction.
+
+**Tableau 5.** Statistiques descriptives : échantillon principal et bande de 200 m
+
+```{r}
+#| echo: false
+lib <- c(prix_m2 = "Prix au m² (€)", valeur = "Prix de vente (€)", surface = "Surface (m²)", pieces = "Pièces",
+         maison = "Maison (part)", ips_secteur = "IPS de l'école de secteur", nv_moyen = "Niveau de vie du carreau (€)",
+         part_soc = "Logements sociaux (part)", dist_frontiere = "Distance à la frontière (m)",
+         dist_ecole = "Distance à l'école (m)", dist_prive = "Distance à l'école privée (m)",
+         dist_tc = "Distance au tram ou busway (m)", dist_centre = "Distance au centre (m)",
+         qpv = "Quartier prioritaire (part)")
+dec <- c(prix_m2 = 0, valeur = 0, surface = 0, pieces = 1, maison = 2, ips_secteur = 1, nv_moyen = 0, part_soc = 2,
+         dist_frontiere = 0, dist_ecole = 0, dist_prive = 0, dist_tc = 0, dist_centre = 0, qpv = 2)
+f_dec <- function(x, v) mapply(function(xx, vv) if (dec[[vv]] == 0) ent(xx) else num(xx, dec[[vv]]), x, v)
+df <- tibble(v = esc(lib[desc_comp$variable]),
+             mp = f_dec(desc_comp$moyenne_principal, desc_comp$variable), mb = f_dec(desc_comp$moyenne_bande, desc_comp$variable),
+             eb = f_dec(desc_comp$ecart_type_bande, desc_comp$variable), medb = f_dec(desc_comp$mediane_bande, desc_comp$variable),
+             dn = num(desc_comp$diff_normalisee, 2))
+tableau(df, c("Variable", "Moyenne, échantillon principal", "Moyenne, bande", "Écart-type, bande", "Médiane, bande",
+              "Différence normalisée"), c(3.4, 1.5, 1.3, 1.3, 1.3, 1.4), c("l", "r", "r", "r", "r", "r"))
+```
+
+**Graphique 1.** Ventes de l'échantillon principal par année et type de logement
+
+```{r}
+#| fig-height: 2.8
+ventes_annee <- st_drop_geometry(est) |> count(annee, type_local)
+g1 <- ggplot(ventes_annee, aes(factor(annee), n, fill = type_local)) +
+  geom_col(width = 0.7) +
+  geom_text(aes(label = virgule(n)), position = position_stack(vjust = 0.5), size = 2.9, colour = "white") +
+  scale_fill_manual(values = c(Appartement = col_bleu, Maison = col_orange), name = NULL) +
+  scale_y_continuous(labels = virgule, expand = expansion(mult = c(0, 0.05))) +
+  labs(x = "Année de la vente", y = "Nombre de ventes") +
+  theme_graphique()
+g1
+```
+
+**Figure 2.** Distribution du prix au m², de l'IPS et du revenu du voisinage
+
+```{r}
+#| fig-width: 11
+#| fig-height: 3.8
+#| out-width: 100%
+d_hist <- st_drop_geometry(est)
+h1 <- ggplot(d_hist, aes(prix_m2, fill = type_local)) +
+  geom_histogram(binwidth = 250, boundary = 0, colour = "white", linewidth = 0.2, position = "identity", alpha = 0.8) +
+  scale_fill_manual(values = c(Appartement = col_bleu, Maison = col_orange), name = NULL) +
+  scale_x_continuous(labels = label_number(big.mark = " ")) +
+  labs(x = "Prix au m² (€)", y = "Ventes", title = "Prix au m²") + theme_fig() + theme(legend.position = "top")
+h2 <- ggplot(ref_ips, aes(ips_moy)) +
+  geom_histogram(binwidth = 5, boundary = 70, fill = col_bleu, colour = "white", linewidth = 0.2) +
+  geom_vline(xintercept = m_ips, colour = "grey30", linetype = "22", linewidth = 0.4) +
+  labs(x = "IPS de l'école (rentrée 2020)", y = "Écoles", title = "IPS des écoles de secteur") + theme_fig()
+h3 <- ggplot(d_hist, aes(nv_moyen / 1000)) +
+  geom_histogram(binwidth = 1, boundary = 0, fill = col_vert, colour = "white", linewidth = 0.2) +
+  labs(x = "Niveau de vie moyen du carreau (milliers d'euros)", y = "Ventes", title = "Revenu du voisinage") + theme_fig()
+fig_distrib <- (h1 | h2 | h3) + plot_annotation(
+  caption = sprintf("Échantillon principal (%s ventes) et %d écoles de secteur avec IPS. Sources : DVF 2021-2025, Éducation nationale, Insee (Filosofi 2021) ; calculs des auteurs.", nb(nrow(est)), nrow(ref_ips)),
+  theme = theme(plot.caption = element_text(size = 7, hjust = 0, colour = "grey30")))
+fig_distrib
+```
+
+Les cartes sont faites avec `ggplot2` et `geom_sf`, en Lambert-93, avec une échelle, une flèche du nord et la source.
+
+```{r}
+perim_ips <- perim |> left_join(secteurs |> select(id_perim, rep, ips_moy), by = "id_perim")
+qpv_zones <- zones_qpv |> st_intersection(st_union(nantes))
+carreaux_nantes <- carreaux[lengths(st_intersects(carreaux, nantes)) > 0, ]
+privees_nantes <- filter(privees, code_commune == "44109")
+```
+
+**Carte 1.** Zone d'étude : périmètres, écoles et réseau structurant
+
+```{r}
+#| fig-height: 6.4
+p_metro <- ggplot() +
+  geom_sf(data = communes, fill = "grey92", colour = "white", linewidth = 0.3) +
+  geom_sf(data = nantes, fill = seq_bleu[4], colour = NA) +
+  geom_sf(data = filter(publiques, code_commune != "44109"), colour = "grey40", size = 0.3) +
+  labs(subtitle = "Nantes dans la métropole (points : écoles publiques)") + theme_carte() +
+  theme(plot.subtitle = element_text(size = 7), panel.border = element_rect(fill = NA, colour = "grey70", linewidth = 0.3))
+points_ecoles <- bind_rows(
+  filter(publiques, uai %in% secteurs$uai) |> transmute(type = "École publique de secteur"),
+  privees_nantes |> transmute(type = "École privée sous contrat"))
+p_zone <- ggplot() +
+  geom_sf(data = perim, fill = "grey97", colour = "grey55", linewidth = 0.25) +
+  geom_sf(data = lignes_tc |> st_intersection(st_union(nantes)), aes(linetype = mode), colour = col_vert, linewidth = 0.7, show.legend = "line") +
+  geom_sf(data = points_ecoles, aes(shape = type, colour = type), size = 1.6) +
+  scale_shape_manual(values = c("École publique de secteur" = 16, "École privée sous contrat" = 17), name = NULL) +
+  scale_colour_manual(values = c("École publique de secteur" = col_bleu, "École privée sous contrat" = col_orange), name = NULL) +
+  scale_linetype_manual(values = c("Tramway" = "solid", "Busway" = "22"), name = "Réseau structurant") +
+  echelle_nord(perim, 1000) +
+  labs(title = sprintf("Zone d'étude : les %d périmètres scolaires élémentaires de Nantes", nrow(perim)),
+       subtitle = sprintf("%d écoles publiques de secteur, %d écoles privées sous contrat, tramway (lignes 1 à 3) et busway (4 et 5)",
+                          nrow(secteurs), nrow(privees_nantes)),
+       caption = "Sources : Nantes Métropole (périmètres scolaires, GTFS Naolib, communes), Éducation nationale (annuaire, IPS) ; calculs des auteurs.") +
+  theme_carte()
+carte1 <- p_zone + inset_element(p_metro, left = 0.0, bottom = 0.68, right = 0.32, top = 1.0)
+carte1
+```
+
+**Carte 2.** IPS de l'école de secteur à la rentrée 2020, par périmètre
+
+```{r}
+#| fig-height: 5.8
+carte2 <- ggplot() +
+  geom_sf(data = perim_ips, aes(fill = ips_moy), colour = "white", linewidth = 0.3) +
+  geom_sf(data = filter(perim_ips, rep %in% c("REP", "REP+")), aes(colour = "Secteur d'une école en REP ou REP+"), fill = NA, linewidth = 0.6) +
+  geom_sf(data = filter(publiques, uai %in% secteurs$uai), shape = 21, fill = "white", colour = "black", size = 1.3, stroke = 0.4) +
+  geom_sf(data = privees_nantes, aes(shape = "École privée sous contrat"), colour = col_orange, size = 1.5) +
+  scale_fill_stepsn(colours = seq_bleu, breaks = c(80, 90, 100, 110, 120, 130, 140), na.value = "grey80", name = "IPS de l'école\nde secteur\n(rentrée 2020)") +
+  scale_colour_manual(values = "black", name = NULL) +
+  scale_shape_manual(values = 17, name = NULL) +
+  echelle_nord(perim_ips, 1000) +
+  labs(title = "Indice de position sociale de l'école élémentaire publique de secteur",
+       subtitle = sprintf("Ronds blancs : écoles de secteur. Gris : pas d'IPS en 2020 (%d écoles, ouvertes depuis ou trop petites).", nrow(sans_ips)),
+       caption = "Sources : Éducation nationale (IPS des écoles, annuaire), Nantes Métropole (périmètres scolaires 2026) ; calculs des auteurs.") +
+  theme_carte()
+carte2
+```
+
+**Carte 3.** Prix moyen au m² par carreau de 200 m, 2021-2025
+
+```{r}
+#| fig-height: 5.8
+agreg_carreaux <- function(pts, var, n_min = 5) {
+  st_drop_geometry(pts) |>
+    filter(!is.na(id_carreau)) |>
+    group_by(id_carreau) |>
+    summarise(moy = mean(.data[[var]], na.rm = TRUE), n = n()) |>
+    filter(n >= n_min)
+}
+prix_car <- carreaux |> inner_join(agreg_carreaux(base |> filter(nantes == 1), "prix_m2"), by = "id_carreau")
+carte3 <- ggplot() +
+  geom_sf(data = nantes, fill = "grey95", colour = NA) +
+  geom_sf(data = prix_car, aes(fill = moy), colour = NA) +
+  geom_sf(data = perim, fill = NA, colour = "grey20", linewidth = 0.2) +
+  scale_fill_stepsn(colours = seq_bleu, breaks = c(2500, 3000, 3500, 4000, 4500, 5000), name = "Prix moyen\n(€/m²)",
+                    labels = label_number(big.mark = " ")) +
+  echelle_nord(nantes, 1000) +
+  labs(title = "Prix des logements anciens à Nantes, 2021-2025",
+       subtitle = "Moyenne du prix au m² par carreau de 200 m (au moins 5 ventes). Traits fins : périmètres scolaires.",
+       caption = "Sources : DVF géolocalisées (DGFiP, Etalab), Insee (grille Filosofi), Nantes Métropole ; calculs des auteurs.") +
+  theme_carte()
+carte3
+nrow(prix_car)
+```
+
+846 carreaux comptent au moins cinq ventes. Les prix suivent la même géographie que l'IPS : élevés au centre et vers la Loire.
+
+**Carte 4.** Revenu des habitants (carreaux Filosofi) et IPS de l'école de secteur
+
+```{r}
+#| fig-width: 12
+#| fig-height: 5.6
+#| out-width: 100%
+carte4a <- ggplot() +
+  geom_sf(data = nantes, fill = "grey95", colour = NA) +
+  geom_sf(data = carreaux_nantes |> st_intersection(st_union(nantes)), aes(fill = nv_moyen / 1000), colour = NA) +
+  geom_sf(data = perim, fill = NA, colour = "grey20", linewidth = 0.2) +
+  scale_fill_stepsn(colours = seq_bleu, breaks = c(18, 22, 26, 30, 34, 38), name = "Niveau de vie\nmoyen (k€/an)") +
+  echelle_nord(nantes, 1000, taille = 0.8) +
+  labs(title = "A. Revenu des habitants (Filosofi 2021, carreaux de 200 m)") + theme_carte() +
+  theme(plot.title = element_text(size = 9.5))
+carte4b <- ggplot() +
+  geom_sf(data = perim_ips, aes(fill = ips_moy), colour = "white", linewidth = 0.25) +
+  scale_fill_stepsn(colours = seq_bleu, breaks = c(80, 90, 100, 110, 120, 130, 140), na.value = "grey80", name = "IPS de l'école\nde secteur") +
+  echelle_nord(perim_ips, 1000, taille = 0.8) +
+  labs(title = "B. IPS de l'école publique de secteur (rentrée 2020)") + theme_carte() +
+  theme(plot.title = element_text(size = 9.5))
+carte4 <- (carte4a | carte4b) + plot_annotation(
+  title = "Revenu des habitants et IPS de l'école publique de secteur",
+  caption = "Sources : Insee (Filosofi 2021), Éducation nationale (IPS), Nantes Métropole (périmètres 2026) ; calculs des auteurs.",
+  theme = theme(plot.title = element_text(face = "bold", size = 11), plot.caption = element_text(size = 7, hjust = 0, colour = "grey30")))
+carte4
+
+# Corrélation entre l'IPS et le revenu, au niveau des périmètres puis des ventes
+# Corrélation IPS-revenu : 0,79 entre périmètres (revenu moyen de chaque périmètre),
+# 0,48 entre ventes (revenu du carreau de chaque vente).
+rev_perim <- st_join(st_centroid(carreaux_nantes |> select(ind, ind_snv)), perim |> select(id_perim)) |>
+  st_drop_geometry() |> filter(!is.na(id_perim)) |>
+  group_by(id_perim) |> summarise(nv_perim = sum(ind_snv) / sum(ind)) |>
+  left_join(secteurs |> select(id_perim, ips_moy), by = "id_perim")
+round(c(perimetres = cor(rev_perim$ips_moy, rev_perim$nv_perim, use = "complete.obs"),
+        ventes = cor(est$ips_secteur, est$nv_moyen)), 2)
+```
+
+La corrélation entre l'IPS et le revenu des habitants est de 0,79 au niveau des périmètres, 0,48 au niveau des ventes : le revenu varie beaucoup d'un carreau à l'autre dans un même périmètre.
+
+**Tableau 6.** Prix, IPS et revenu par quartier de Nantes
+
+```{r}
+ecoles_quartier <- publiques |> filter(uai %in% secteurs$uai) |> select(uai) |>
+  st_join(quartiers |> select(quartier = nom)) |> st_drop_geometry() |>
+  left_join(secteurs |> select(uai, ips_moy, rep), by = "uai")
+par_quartier <- st_drop_geometry(est) |> group_by(quartier) |>
+  summarise(ventes = n(), prix_median = median(prix_m2), ips_moyen_ventes = mean(ips_secteur), revenu_median = median(nv_moyen)) |>
+  left_join(ecoles_quartier |> group_by(quartier) |>
+              summarise(ecoles_rep = sum(rep %in% c("REP", "REP+")),
+                        ips_min = min(ips_moy, na.rm = TRUE), ips_max = max(ips_moy, na.rm = TRUE)), by = "quartier") |>
+  arrange(desc(prix_median))
+```
+
+```{r}
+#| echo: false
+df <- tibble(quartier = esc(par_quartier$quartier), prix = ent(par_quartier$prix_median), ips = num(par_quartier$ips_moyen_ventes, 1),
+             plage = paste(num(par_quartier$ips_min, 1), "à", num(par_quartier$ips_max, 1)), rep = ent(par_quartier$ecoles_rep),
+             nv = ent(par_quartier$revenu_median))
+tableau(df, c("Quartier", "Prix médian au m² (€)", "IPS moyen des ventes", "IPS des écoles (min. à max.)",
+              "Écoles REP ou REP+", "Niveau de vie médian (€)"), c(3.4, 1.4, 1.4, 1.9, 1.2, 1.5), c("l", "r", "r", "c", "r", "r"))
+```
+
+Dans un même quartier, l'école de secteur peut changer du tout au tout : à Bellevue - Chantenay - Sainte-Anne, l'IPS des écoles va de 69,5 à 125,8.
+
+**Carte 5.** Écart d'IPS entre écoles voisines, frontière par frontière
+
+```{r}
+#| fig-height: 5.8
+carte5 <- ggplot() +
+  geom_sf(data = perim, fill = "grey97", colour = "grey80", linewidth = 0.2) +
+  geom_sf(data = qpv_zones, aes(fill = "Quartier prioritaire (QPV)"), alpha = 0.35, colour = col_orange, linewidth = 0.3) +
+  geom_sf(data = filter(frontieres, !is.na(ecart_ips)), aes(colour = ecart_ips, linewidth = ecart_ips)) +
+  scale_colour_stepsn(colours = seq_bleu[2:7], breaks = c(5, 10, 20, 30, 40), name = "Écart d'IPS\nentre les deux\nécoles (points)") +
+  scale_fill_manual(values = col_orange, name = NULL) +
+  scale_linewidth(range = c(0.3, 1.6), guide = "none") +
+  echelle_nord(perim, 1000) +
+  labs(title = "Écart d'IPS entre écoles voisines, frontière par frontière",
+       subtitle = "Trait plus épais et plus foncé quand l'écart d'IPS (rentrée 2020) entre les deux écoles est grand",
+       caption = "Sources : Éducation nationale (IPS), Nantes Métropole (périmètres, annexes du PLUm) ; calculs des auteurs.") +
+  theme_carte()
+carte5
+
+# Écart médian d'IPS selon que la frontière passe à moins de 200 m d'un QPV
+frontieres |> filter(!is.na(ecart_ips)) |>
+  mutate(longe_qpv = lengths(st_is_within_distance(geometry, qpv_zones, dist = bande)) > 0) |>
+  st_drop_geometry() |> group_by(longe_qpv) |> summarise(frontieres = n(), ecart_median = median(ecart_ips))
+```
+
+Près d'un QPV, l'écart d'IPS médian est de 21,2 points, contre 10,7 ailleurs.
+
+**Carte 6.** Les ventes situées à moins de 200 m d'une frontière
+
+```{r}
+#| fig-height: 6.2
+est200_carte <- est200 |>
+  mutate(cote = case_when(cote_haut == 1 ~ "École de secteur à IPS plus élevé que l'école d'en face",
+                          cote_haut == 0 ~ "École de secteur à IPS plus bas",
+                          TRUE ~ "École d'en face sans IPS"),
+         cote = factor(cote, levels = c("École de secteur à IPS plus élevé que l'école d'en face", "École de secteur à IPS plus bas", "École d'en face sans IPS")))
+carte6 <- ggplot() +
+  geom_sf(data = nantes, fill = "grey97", colour = NA) +
+  geom_sf(data = perim, fill = NA, colour = "grey75", linewidth = 0.2) +
+  geom_sf(data = est200_carte, aes(colour = cote), size = 0.25, alpha = 0.7) +
+  geom_sf(data = frontieres, colour = "grey20", linewidth = 0.25) +
+  scale_colour_manual(values = c(col_bleu, col_orange, "grey55"), name = NULL,
+                      guide = guide_legend(override.aes = list(size = 2.5, alpha = 1), ncol = 1)) +
+  echelle_nord(nantes, 1000) +
+  labs(title = sprintf("Les %s ventes situées à moins de %d m d'une frontière", nb(nrow(est200)), bande),
+       subtitle = "Couleur selon le côté de la frontière. Traits noirs : frontières entre périmètres.",
+       caption = "Sources : DVF géolocalisées 2021-2025, Éducation nationale, Nantes Métropole ; calculs des auteurs.") +
+  theme_carte() + theme(legend.position = "bottom")
+carte6
+```
+
+**Carte 7.** Quartiers prioritaires et écoles privées sous contrat
+
+```{r}
+#| fig-height: 5.8
+carte7 <- ggplot() +
+  geom_sf(data = nantes, fill = "grey96", colour = NA) +
+  geom_sf(data = qpv_zones, aes(fill = "Quartier prioritaire (QPV)"), colour = NA, alpha = 0.8) +
+  geom_sf(data = perim, fill = NA, colour = "grey45", linewidth = 0.15) +
+  geom_sf(data = st_buffer(privees_nantes, dist_prive_proche), aes(colour = "Moins de 400 m d'une école privée"),
+          fill = NA, linewidth = 0.25) +
+  geom_sf(data = privees_nantes, aes(shape = "École privée sous contrat"), colour = col_violet, size = 1.6) +
+  scale_fill_manual(values = col_orange, name = NULL) +
+  scale_colour_manual(values = col_violet, name = NULL) +
+  scale_shape_manual(values = 17, name = NULL) +
+  echelle_nord(nantes, 1000) +
+  labs(title = "Quartiers prioritaires et écoles privées sous contrat",
+       subtitle = "Traits gris : périmètres scolaires ; cercles : 400 m autour de chaque école privée",
+       caption = "Sources : Nantes Métropole (annexes du PLUm, périmètres), Éducation nationale (annuaire) ; calculs des auteurs.") +
+  theme_carte()
+carte7
+```
+
+# Le modèle hédonique
+
+*Étape 6. Estimation des modèles M1 à M7 avec `fixest`, contrôles ajoutés un par un, erreurs groupées par périmètre. Sortie : la liste `M` des modèles, les effets en pourcentage et en euros.*
+
+Pour une vente $i$ du trimestre $t$, on reprend le modèle hédonique de la séance 5, avec des effets fixes de lieu et de temps (et l'idée de capitalisation de Rosen-Roback, séance 3) :
+
+\begin{equation}
+\ln p_{it} \;=\; \beta\,\mathrm{IPS}_{s(i)} \;+\; L_i'\gamma \;+\; A_i'\lambda \;+\; V_i'\theta \;+\; \mu_{g(i)} \;+\; \tau_t \;+\; \varepsilon_{it}
+\tag{1}
+\end{equation}
+
+avec $L_i$ le logement, $A_i$ l'accessibilité et le lieu, $V_i$ le revenu du voisinage, $\mu_{g(i)}$ un effet fixe d'IRIS ou de frontière et $\tau_t$ un effet fixe de trimestre. Les sept modèles ajoutent les contrôles un à un :
+
+\begin{equation*}
+\begin{array}{lll}
+\textbf{M1} & \ln p_{it} = \beta\,\mathrm{IPS}_{s(i)} + \tau_t + \varepsilon_{it} & \text{ville} \\[4pt]
+\textbf{M2} & \ln p_{it} = \beta\,\mathrm{IPS}_{s(i)} + L_i'\gamma + \tau_t + \varepsilon_{it} & \text{ville} \\[4pt]
+\textbf{M3} & \ln p_{it} = \beta\,\mathrm{IPS}_{s(i)} + L_i'\gamma + A_i'\lambda + \tau_t + \varepsilon_{it} & \text{ville} \\[4pt]
+\textbf{M4} & \ln p_{it} = \beta\,\mathrm{IPS}_{s(i)} + L_i'\gamma + A_i'\lambda + V_i'\theta + \tau_t + \varepsilon_{it} & \text{ville} \\[4pt]
+\textbf{M5} & \ln p_{it} = \beta\,\mathrm{IPS}_{s(i)} + L_i'\gamma + A_i'\lambda + V_i'\theta + \mu_{\mathrm{iris}(i)} + \tau_t + \varepsilon_{it} & \text{ville} \\[4pt]
+\textbf{M6} & \ln p_{it} = \beta\,\mathrm{IPS}_{s(i)} + L_i'\gamma + A_i'\lambda + \mu_{b(i)} + \tau_t + \varepsilon_{it} & |d_i| \le 200\ \text{m} \\[4pt]
+\textbf{M7} & \ln p_{it} = \beta\,\mathrm{IPS}_{s(i)} + L_i'\gamma + A_i'\lambda + V_i'\theta + \mu_{b(i)} + \tau_t + \varepsilon_{it} & |d_i| \le 200\ \text{m}
+\end{array}
+\end{equation*}
+
+$\mu_{\mathrm{iris}(i)}$ : effet fixe de l'IRIS de la vente ; $\mu_{b(i)}$ : effet fixe de la frontière la plus proche ; $d_i$ : distance de la vente à cette frontière. Les erreurs sont groupées par périmètre, le niveau où varie l'IPS (comme au tutoriel 4).
+
+```{r}
+ctrl_logement  <- "lsurf + pieces_c + maison + dependance + lterrain"
+ctrl_amenites  <- "tc100 + centre_km + prive100 + qpv"
+ctrl_voisinage <- "l_nv + part_soc + part_av45 + part_ap90"
+f_M <- list(
+  M1 = "lprix ~ ips_std | trimestre",
+  M2 = paste("lprix ~ ips_std +", ctrl_logement, "| trimestre"),
+  M3 = paste("lprix ~ ips_std +", ctrl_logement, "+", ctrl_amenites, "| trimestre"),
+  M4 = paste("lprix ~ ips_std +", ctrl_logement, "+", ctrl_amenites, "+", ctrl_voisinage, "| trimestre"),
+  M5 = paste("lprix ~ ips_std +", ctrl_logement, "+", ctrl_amenites, "+", ctrl_voisinage, "| trimestre + code_iris"),
+  M6 = paste("lprix ~ ips_std +", ctrl_logement, "+", ctrl_amenites, "| trimestre + id_frontiere"),
+  M7 = paste("lprix ~ ips_std +", ctrl_logement, "+", ctrl_amenites, "+", ctrl_voisinage, "| trimestre + id_frontiere"))
+f_M <- lapply(f_M, as.formula)
+
+# Mêmes observations dans toutes les colonnes : ventes sans valeur manquante,
+# et pas d'IRIS ni de frontière à une seule vente (elles n'apportent aucune comparaison)
+vars_modele <- c("lprix", "ips_std", "lsurf", "pieces_c", "maison", "dependance", "lterrain", "tc100", "centre_km",
+                 "prive100", "qpv", "l_nv", "part_soc", "part_av45", "part_ap90", "trimestre", "code_iris")
+# Avant d'estimer : on garde les ventes sans valeur manquante, et on retire les IRIS et les frontières
+# qui n'ont qu'une vente (un effet fixe avec une seule observation n'apporte aucune comparaison).
+# Ainsi M1 à M5 portent sur les mêmes ventes, et M6-M7 sur les mêmes ventes de la bande.
+est <- est |> filter(if_all(all_of(vars_modele), ~ !is.na(.x)))
+est <- est |> group_by(code_iris) |> filter(n() > 1) |> ungroup()
+est200 <- est |> filter(bande200 == 1) |> group_by(id_frontiere) |> filter(n() > 1) |> ungroup()
+d_est <- st_drop_geometry(est); d_est200 <- st_drop_geometry(est200)
+
+# Estimation des 7 modèles avec fixest::feols.
+# Syntaxe : feols(y ~ x1 + x2 | ef1 + ef2, data = ..., cluster = ~groupe)
+#   - avant le « | » : les variables explicatives, dont ips_std ;
+#   - après le « | » : les effets fixes (trimestre ; IRIS dans M5 ; frontière dans M6 et M7) ;
+#   - cluster = ~id_perim : erreurs standard groupées par périmètre, car toutes les ventes
+#     d'un même périmètre ont le même IPS (tutoriel 4).
+# M1 à M5 : toute la ville (est) ; M6 et M7 : bande de 200 m (est200).
+# Pour lire un résultat dans la console :
+#   summary(M$M7)                  tableau complet du modèle principal
+#   coef(M$M7)[["ips_std"]]        coefficient de l'IPS (0,025)
+#   se(M$M7)[["ips_std"]]          son erreur standard
+#   pvalue(M$M7)[["ips_std"]]      sa p-valeur (0,006)
+#   pct(coef(M$M7)[["ips_std"]])   l'effet en % : 100 x (exp(b) - 1) = 2,6 %
+#   etable(M)                      les 7 modèles côte à côte
+M <- list(
+  M1 = feols(f_M$M1, data = est, cluster = ~id_perim),
+  M2 = feols(f_M$M2, data = est, cluster = ~id_perim),
+  M3 = feols(f_M$M3, data = est, cluster = ~id_perim),
+  M4 = feols(f_M$M4, data = est, cluster = ~id_perim),
+  M5 = feols(f_M$M5, data = est, cluster = ~id_perim),
+  M6 = feols(f_M$M6, data = est200, cluster = ~id_perim),
+  M7 = feols(f_M$M7, data = est200, cluster = ~id_perim))
+
+# coef_long : tous les coefficients des 7 modèles dans une seule table (modele, terme, coef, se, p).
+# Elle alimente le tableau 8 et l'annexe A.
+noms_coef <- c("ips_std", "lsurf", "maison", "dependance", "lterrain", "tc100", "centre_km", "prive100",
+               "qpv", "l_nv", "part_soc", "part_av45", "part_ap90", "pieces_c2", "pieces_c3", "pieces_c4", "pieces_c5+")
+coef_long <- bind_rows(lapply(names(M), function(k) {
+  ct <- coeftable(M[[k]])
+  ct <- ct[rownames(ct) %in% noms_coef, , drop = FALSE]
+  tibble(modele = k, terme = rownames(ct), coef = ct[, 1], se = ct[, 2], p = ct[, 4])
+}))
+# stats_M : pour chaque modèle, nombre de ventes, R², R² within et effet de l'IPS en %.
+# Valeurs du texte : 12,2 % (M1), 6,1 % (M3), 3,8 % (M4), 2,6 % (M7).
+stats_M <- tibble(modele = names(M), n = sapply(M, nobs),
+                  r2 = sapply(M, function(m) r2(m, "r2")), wr2 = sapply(M, function(m) r2(m, "wr2")),
+                  pct = sapply(M, function(m) pct(coef(m)[["ips_std"]])))
+n_grappes7 <- length(unique(est200$id_perim[obs(M$M7)]))
+# part des ventes dont l'école publique la plus proche est l'école de secteur
+round(c(part_ecole_proche_egale_ecole_de_secteur = mean(est$meme_ecole)), 2)
+stats_M
+```
+
+L'école publique la plus proche n'est l'école de secteur que pour `r round(100 * mean(est$meme_ecole))` % des ventes, environ sept sur dix : hors de Nantes, où les périmètres ne sont pas publiés, on ne saurait donc pas quelle école compte vraiment, c'est pour ça que l'étude reste sur la commune de Nantes.
+
+Sans contrôle (M1), un écart-type d'IPS va de pair avec un prix au m² supérieur de 12,2 %. L'écart tombe à 6,1 % avec l'accessibilité (M3), 3,8 % avec le revenu du voisinage (M4) et 2,6 % entre voisins d'une même frontière (M7, p = 0,006). Le R² within de M7 vaut `r num(stats_M$wr2[stats_M$modele == "M7"], 3)` : une fois retirés les effets fixes de frontière et de trimestre, les variables expliquent encore près de 30 % des écarts de prix entre voisins, un bon niveau pour des prix de logements dont DVF ne décrit ni l'étage ni l'état.
+
+**Tableau 8.** Prix au m² et IPS de l'école de secteur : du modèle le plus simple au plus complet
+
+```{r}
+#| echo: false
+cellule <- function(terme, mod) {
+  r <- coef_long[coef_long$terme == terme & coef_long$modele == mod, ]
+  if (nrow(r) == 0) return("")
+  deux_lignes(paste0(num(r$coef, 3), etoiles(r$p)), paste0("(", num(r$se, 3), ")"))
+}
+mods <- paste0("M", 1:7)
+lignes <- c(ips_std = "IPS de l'école de secteur (un écart-type)", lsurf = "Log de la surface", maison = "Maison",
+            centre_km = "Distance au centre (km)", qpv = "Quartier prioritaire (QPV)",
+            tc100 = "Distance au tram ou busway (100 m)", l_nv = "Log du niveau de vie du carreau",
+            part_soc = "Part de logements sociaux")
+haut <- t(sapply(names(lignes), function(v) sapply(mods, function(m) cellule(v, m))))
+oui <- function(x) ifelse(x, "oui", "")
+bas <- rbind(
+  "Autres contrôles du logement" = oui(c(FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE)),
+  "Autres contrôles d'aménités" = oui(c(FALSE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE)),
+  "Âge du bâti du carreau" = oui(c(FALSE, FALSE, FALSE, TRUE, TRUE, FALSE, TRUE)),
+  "Effets fixes de trimestre" = oui(rep(TRUE, 7)),
+  "Effets fixes d'IRIS" = oui(c(FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE)),
+  "Effets fixes de frontière" = oui(c(FALSE, FALSE, FALSE, FALSE, FALSE, TRUE, TRUE)),
+  "Échantillon" = c(rep("ville", 5), "bande", "bande"),
+  "Observations" = ent(stats_M$n),
+  "R²" = num(stats_M$r2, 3),
+  "Effet d'un écart-type d'IPS (%)" = pc(stats_M$pct))
+df <- as.data.frame(rbind(haut, bas), stringsAsFactors = FALSE)
+df <- cbind(Variable = esc(c(unname(lignes), rownames(bas))), df)
+tableau(df, c("", mods), c(2.9, rep(1, 7)), c("l", rep("c", 7)), taille = 8.5, jaune = 1) |>
+  row_spec(nrow(haut), hline_after = TRUE)
+```
+
+Quand l'IPS augmente d'un écart-type, le prix varie de $100\,(e^{\beta}-1)$ % (modèle log-niveau, cours, séance 3) :
+
+\begin{align}
+\text{effet d'un écart-type d'IPS (\%)} &= 100\,\bigl(e^{\beta}-1\bigr) \tag{2}\\[3pt]
+\text{effet de 10 points d'IPS (\%)} &= 100\,\bigl(e^{\,10\,\beta/\sigma_{\mathrm{IPS}}}-1\bigr), \qquad \sigma_{\mathrm{IPS}} = `r sub(",", "{,}", num(s_ips, 1))` \tag{3}\\[3pt]
+\text{effet en euros} &= P^{\,\text{méd}} \times \bigl(e^{\beta}-1\bigr) \tag{4}
+\end{align}
+
+```{r}
+# effets : pour chaque modèle, effet d'un écart-type d'IPS en %, avec son intervalle à 95 %
+# (b - 1,96 se et b + 1,96 se, convertis en %), et effet de 10 points d'IPS (b x 10 / 22,9).
+# Ligne M7 : 2,6 %, intervalle de 0,8 à 4,3 %.
+lire_effets <- function(m, nom) {
+  b <- coef(m)[["ips_std"]]; se <- se(m)[["ips_std"]]
+  tibble(modele = nom, pct_1et = pct(b), pct_1et_bas = pct(b - 1.96 * se), pct_1et_haut = pct(b + 1.96 * se),
+         pct_10pts = pct(b * 10 / s_ips), pct_10pts_bas = pct((b - 1.96 * se) * 10 / s_ips), pct_10pts_haut = pct((b + 1.96 * se) * 10 / s_ips))
+}
+effets <- bind_rows(lapply(names(M), function(k) lire_effets(M[[k]], k)))
+
+# En euros, pour des logements types de la bande (prix et surfaces médians)
+types <- tibble::tribble(
+  ~logement, ~filtre,
+  "Trois-pièces (appartement)", quote(pieces == 3 & maison == 0),
+  "Quatre-pièces (appartement)", quote(pieces == 4 & maison == 0),
+  "Maison", quote(maison == 1))
+# Passage en euros (équation 4) : prix médian d'un logement type de la bande x (exp(b7) - 1).
+# Objet `euros` : trois-pièces médian de 220 000 € -> environ 5 600 € ; maison -> environ 11 100 €.
+b7 <- coef(M$M7)[["ips_std"]]; se7 <- se(M$M7)[["ips_std"]]
+euros <- bind_rows(lapply(seq_len(nrow(types)), function(i) {
+  d <- filter(d_est200, !!types$filtre[[i]])
+  tibble(logement = types$logement[i], surface_mediane = median(d$surface), valeur_mediane = median(d$valeur),
+         euros_1et = median(d$valeur) * (exp(b7) - 1), euros_10pts = median(d$valeur) * (exp(b7 * 10 / s_ips) - 1),
+         euros_1et_bas = median(d$valeur) * (exp(b7 - 1.96 * se7) - 1), euros_1et_haut = median(d$valeur) * (exp(b7 + 1.96 * se7) - 1))
+}))
+ecart_extremes <- max(ref_ips$ips_moy) - min(ref_ips$ips_moy)
+# 96 €/m² = prix médian au m² de la bande x (exp(b7) - 1).
+# 9,3 % = effet si l'on passait de l'école la moins favorisée à la plus favorisée (81,1 points), si l'effet était linéaire.
+round(c(euros_par_m2 = median(d_est200$prix_m2) * (exp(b7) - 1), ecart_ips_extremes = ecart_extremes,
+        pct_ecole_extremes = pct(b7 * ecart_extremes / s_ips)), 1)
+```
+
+Pour un trois-pièces médian de la bande (64 m², 220 000 €), un écart-type d'IPS représente environ 5 600 €, soit 96 € par m² au prix médian. Passer de l'école la moins favorisée à la plus favorisée (81,1 points) ferait 9,3 % si l'effet était linéaire.
+
+**Graphique 2.** Effet d'un écart-type d'IPS sur le prix au m², du modèle M1 au modèle M7
+
+```{r}
+#| fig-height: 3.2
+ep <- effets |> mutate(modele = factor(modele, levels = paste0("M", 1:7)),
+                       ech = ifelse(modele %in% c("M6", "M7"), "Bande de 200 m, effets fixes de frontière", "Toute la ville"))
+g2 <- ggplot(ep, aes(modele, pct_1et, colour = ech)) +
+  geom_hline(yintercept = 0, colour = "grey60", linewidth = 0.4) +
+  geom_pointrange(aes(ymin = pct_1et_bas, ymax = pct_1et_haut), size = 0.45, linewidth = 0.7) +
+  geom_text(aes(label = num(pct_1et, 1)), nudge_x = 0.32, size = 3, show.legend = FALSE) +
+  scale_colour_manual(values = c("Toute la ville" = col_gris, "Bande de 200 m, effets fixes de frontière" = col_bleu), name = NULL) +
+  scale_y_continuous(labels = virgule, breaks = seq(0, 18, 3)) +
+  labs(x = "Modèle", y = "Effet d'un écart-type d'IPS (%)") +
+  theme_graphique()
+g2
+```
+
+**Tableau 9.** Effet de l'IPS en pourcentage du prix au m²
+
+```{r}
+#| echo: false
+ep <- effets |> filter(modele %in% c("M1", "M3", "M4", "M5", "M7"))
+df <- tibble(m = ep$modele, e1 = pc(ep$pct_1et, 1),
+             i1 = paste0(num(ep$pct_1et_bas, 1), " à ", num(ep$pct_1et_haut, 1), nbsp, "\\%"),
+             e10 = pc(ep$pct_10pts, 2),
+             i10 = paste0(num(ep$pct_10pts_bas, 2), " à ", num(ep$pct_10pts_haut, 2), nbsp, "\\%"))
+tableau(df, c("Modèle", "Un écart-type d'IPS", "Intervalle à 95 \\%", "10 points d'IPS", "Intervalle à 95 \\%"),
+        c(1.2, 1.8, 1.8, 1.8, 1.8), c("l", "r", "r", "r", "r"))
+```
+
+**Tableau 10.** Effet de l'IPS en euros pour des logements types (modèle M7)
+
+```{r}
+#| echo: false
+arr <- function(x, pas = 100) ent(round(x / pas) * pas)
+df <- tibble(l = esc(euros$logement), s = paste0(euros$surface_mediane, nbsp, "m²"), p = paste0(ent(euros$valeur_mediane), nbsp, "€"),
+             e1 = paste0(arr(euros$euros_1et), nbsp, "€"),
+             ic = paste0(arr(euros$euros_1et_bas), " à ", arr(euros$euros_1et_haut), nbsp, "€"),
+             e10 = paste0(arr(euros$euros_10pts), nbsp, "€"))
+tableau(df, c("Logement type (bande)", "Surface médiane", "Prix médian", "Effet d'un écart-type d'IPS",
+              "Intervalle à 95 \\%", "Effet de 10 points d'IPS"), c(2.8, 1.1, 1.3, 1.5, 1.9, 1.4),
+        c("l", "r", "r", "r", "r", "r"))
+```
+
+**Graphique 3.** Effet d'un écart-type d'IPS en euros pour des logements types (modèle M7)
+
+```{r}
+#| fig-height: 2.4
+eu <- euros |> mutate(lab = paste0(logement, "\n", surface_mediane, " m², ", virgule(valeur_mediane), " €"),
+                      lab = factor(lab, levels = rev(lab)))
+g3 <- ggplot(eu, aes(euros_1et, lab)) +
+  geom_col(fill = bleu_clair, width = 0.55) +
+  geom_errorbarh(aes(xmin = euros_1et_bas, xmax = euros_1et_haut), height = 0.2, colour = col_bleu, linewidth = 0.6) +
+  geom_text(aes(x = euros_1et_haut, label = paste0(virgule(round(euros_1et / 100) * 100), " €")),
+            hjust = -0.15, size = 3.1, colour = "grey20") +
+  scale_x_continuous(labels = function(x) paste(virgule(x), "€"), expand = expansion(mult = c(0, 0.15))) +
+  labs(x = "Écart de prix pour un écart-type d'IPS (modèle M7, intervalle à 95 %)", y = NULL) +
+  theme_graphique() + theme(panel.grid.major.y = element_blank())
+g3
+```
+
+## Pourquoi le coefficient baisse
+
+Si le vrai modèle contient une variable $X_2$ que l'on oublie, le coefficient de l'IPS ($X_1$) absorbe un biais égal à $\beta_2\alpha_1$ (cours, séance 3). On applique la formule aux variables qui font le plus baisser le coefficient :
+
+\begin{align}
+Y &= \beta_0 + \beta_1 X_1 + \beta_2 X_2 + \varepsilon, \qquad X_2 = \alpha_0 + \alpha_1 X_1 + u \tag{6}\\[3pt]
+\mathrm{E}\bigl[\tilde\beta_1\bigr] &= \beta_1 + \underbrace{\beta_2\,\alpha_1}_{\text{biais}} \tag{7}
+\end{align}
+
+```{r}
+# Signe du biais variable par variable : beta2 (modèle long) et alpha1 (régression auxiliaire)
+# Biais de variable omise (séance 3), variable par variable (tableau 11) :
+#   beta2  = coefficient de la variable z dans le modèle long (M3 pour le centre et le QPV, M4 pour le revenu)
+#   alpha1 = coefficient de l'IPS quand on régresse z sur l'IPS (régression auxiliaire `aux`)
+#   produit = beta2 x alpha1 = biais que l'on aurait en oubliant z
+# Distance au centre : beta2 = -0,049, alpha1 = -0,827, produit = +0,040 : l'oublier gonfle l'effet de l'IPS.
+signes <- bind_rows(lapply(c("centre_km", "qpv", "l_nv", "part_soc"), function(z) {
+  long <- if (z %in% c("centre_km", "qpv")) M$M3 else M$M4
+  court_rhs <- if (z %in% c("centre_km", "qpv")) paste("ips_std +", ctrl_logement) else paste("ips_std +", ctrl_logement, "+", ctrl_amenites)
+  aux <- feols(as.formula(paste(z, "~", court_rhs, "| trimestre")), data = d_est[obs(long), ])
+  b2 <- coef(long)[[z]]; a1 <- coef(aux)[["ips_std"]]
+  tibble(variable = z, beta2 = b2, alpha1 = a1, produit = b2 * a1,
+         sens = if_else(b2 * a1 > 0, "gonfle le coefficient", "réduit le coefficient"))
+}))
+```
+
+Le produit $\beta_2\alpha_1$ vaut 0,040 pour la distance au centre et 0,022 pour le quartier prioritaire, ce qui explique l'essentiel de la baisse entre M2 et M3 (de 0,130 à 0,059), et 0,020 pour le niveau de vie du carreau entre M3 et M4. Entre M6 et M7, ajouter le revenu ne change presque plus rien.
+
+**Tableau 11.** Le signe du biais, variable par variable
+
+```{r}
+#| echo: false
+lib_sb <- c(centre_km = "Distance au centre (km)", qpv = "Quartier prioritaire", l_nv = "Log du niveau de vie du carreau",
+            part_soc = "Part de logements sociaux")
+df <- tibble(v = esc(lib_sb[signes$variable]), b2 = num(signes$beta2, 3), a1 = num(signes$alpha1, 3),
+             pr = num(signes$produit, 4), s = signes$sens)
+tableau(df, c("Variable omise", "Effet sur le prix $\\beta_2$", "Lien avec l'IPS $\\alpha_1$", "Produit $\\beta_2\\alpha_1$",
+              "Sens du biais"), c(3.1, 1.5, 1.5, 1.4, 2.1), c("l", "r", "r", "r", "l"))
+```
+
+Les autres coefficients du modèle principal (section 6.4 du dossier). Le coefficient de la distance au centre se lit comme le gradient de prix du modèle monocentrique (séance 5) :
+
+```{r}
+# Autres coefficients de M7 : surface (élasticité), maison, QPV, distance au centre
+# (-5,4 % par km : gradient du modèle monocentrique), effet de 10 % de niveau de vie en plus.
+cm7 <- coef(M$M7)
+round(c(log_surface = cm7[["lsurf"]], elasticite_prix_total = 1 + cm7[["lsurf"]],
+        maison_pct = pct(cm7[["maison"]]), qpv_pct = pct(cm7[["qpv"]]), un_km_du_centre_pct = pct(cm7[["centre_km"]]),
+        niveau_de_vie_plus_10pct = pct(cm7[["l_nv"]] * log(1.1))), 3)
+```
+
+# Pour qui la prime compte-t-elle ?
+
+*Étape 7. Le modèle M7 est réestimé par groupe de ventes ou complété par une interaction avec l'IPS.*
+
+Les effets par groupe viennent du modèle M7, estimé sur chaque groupe ou complété par une interaction avec l'IPS :
+
+\begin{align}
+\ln p_{it} &= \beta\,\mathrm{IPS}_{s(i)} + \beta_F\,\bigl(\mathrm{IPS}_{s(i)} \times F_i\bigr) + X_i'\delta + \mu_{b(i)} + \tau_t + \varepsilon_{it} \tag{14}\\[3pt]
+\ln p_{it} &= \sum_{k} \beta_k\,\mathbf{1}\{\text{période}_i = k\}\,\mathrm{IPS}_{s(i)} + X_i'\delta + \mu_{b(i)} + \tau_t + \varepsilon_{it} \tag{15}
+\end{align}
+
+$F_i = 1$ pour un logement de trois pièces et plus. Même écriture pour l'école privée à moins de 400 m.
+
+```{r}
+# Hétérogénéité (tableau 12, graphique 4) :
+#   m_app, m_mai : M7 estimé séparément sur les appartements et sur les maisons
+#   m_fam  : M7 + interaction ips_std:familial (familial = 3 pièces et plus)
+#   m_priv : M7 + interaction ips_std:prive_proche (école privée à moins de 400 m)
+# Le coefficient de ips_std est l'effet pour le groupe de référence (1-2 pièces ; pas de privé proche).
+# Le coefficient de l'interaction est l'écart entre les deux groupes ; sa p-valeur teste H3 et H4
+# (p = 0,80 pour le privé : H4 non confirmée).
+m_app <- feols(f_M$M7, data = filter(d_est200, maison == 0), cluster = ~id_perim)
+m_mai <- feols(f_M$M7, data = filter(d_est200, maison == 1), cluster = ~id_perim)
+f_fam <- as.formula(paste("lprix ~ ips_std + ips_std:familial +", ctrl_logement, "+", ctrl_amenites, "+", ctrl_voisinage, "| trimestre + id_frontiere"))
+m_fam <- feols(f_fam, data = d_est200, cluster = ~id_perim)
+f_priv <- as.formula(paste("lprix ~ ips_std + ips_std:prive_proche + prive_proche +", ctrl_logement, "+", ctrl_amenites, "+", ctrl_voisinage, "| trimestre + id_frontiere"))
+m_priv <- feols(f_priv, data = d_est200, cluster = ~id_perim)
+
+# Effet pour le second groupe = ips_std + interaction. Son erreur standard vient de la matrice
+# de variance-covariance : var(a + b) = var(a) + var(b) + 2 cov(a, b).
+effet_combine <- function(m, terme) {
+  b <- coef(m)[["ips_std"]] + coef(m)[[terme]]
+  se <- sqrt(sum(vcov(m)[c("ips_std", terme), c("ips_std", terme)]))
+  c(coef = b, se = se)
+}
+fam_grand <- effet_combine(m_fam, "ips_std:familial")
+priv_proche <- effet_combine(m_priv, "ips_std:prive_proche")
+hetero <- tibble(
+  groupe = c("Appartements", "Maisons", "Logements de 1 ou 2 pièces", "Logements de 3 pièces et plus",
+             "Pas d'école privée à moins de 400 m", "École privée à moins de 400 m"),
+  coef = c(coef(m_app)[["ips_std"]], coef(m_mai)[["ips_std"]], coef(m_fam)[["ips_std"]], fam_grand[["coef"]], coef(m_priv)[["ips_std"]], priv_proche[["coef"]]),
+  se = c(se(m_app)[["ips_std"]], se(m_mai)[["ips_std"]], se(m_fam)[["ips_std"]], fam_grand[["se"]], se(m_priv)[["ips_std"]], priv_proche[["se"]]),
+  n = c(nobs(m_app), nobs(m_mai), sum(d_est200$familial == 0), sum(d_est200$familial == 1), sum(d_est200$prive_proche == 0), sum(d_est200$prive_proche == 1)))
+
+# Selon la période de vente, et test d'un effet constant
+d_est200 <- d_est200 |> mutate(periode = factor(case_when(annee <= 2022 ~ "2021-2022", annee == 2023 ~ "2023", TRUE ~ "2024-2025")))
+# i(periode, ips_std) estime un coefficient de l'IPS par période (2021-2022 : 3,5 % ; 2024-2025 : 1,0 %).
+# m_per_diff écrit les mêmes effets en écart à 2021-2022 : le test de Wald sur ces écarts teste un effet constant.
+m_per <- feols(as.formula(paste("lprix ~ i(periode, ips_std) +", ctrl_logement, "+", ctrl_amenites, "+", ctrl_voisinage, "| trimestre + id_frontiere")),
+               data = d_est200, cluster = ~id_perim)
+het_per <- tibble(groupe = c("Ventes de 2021 et 2022", "Ventes de 2023", "Ventes de 2024 et 2025"),
+                  coef = coef(m_per)[paste0("periode::", levels(d_est200$periode), ":ips_std")],
+                  se = se(m_per)[paste0("periode::", levels(d_est200$periode), ":ips_std")],
+                  n = as.integer(table(d_est200$periode)))
+m_per_diff <- feols(as.formula(paste("lprix ~ ips_std + i(periode, ips_std, ref = '2021-2022') +", ctrl_logement, "+", ctrl_amenites, "+", ctrl_voisinage, "| trimestre + id_frontiere")),
+                    data = d_est200, cluster = ~id_perim)
+hetero <- bind_rows(hetero, het_per) |> mutate(p = 2 * pnorm(-abs(coef / se)), pct = pct(coef))
+
+# Selon le nombre de pièces (figure 3)
+# Un coefficient de l'IPS par nombre de pièces (figure 3), de -6,5 % (studio) à +7,6 % (5 pièces et plus).
+# La figure affiche coef x 100, très proche de l'effet en % pour des valeurs de cette taille.
+m_pieces <- feols(as.formula(paste("lprix ~ i(pieces_c, ips_std) +", ctrl_logement, "+", ctrl_amenites, "+", ctrl_voisinage, "| trimestre + id_frontiere")),
+                  data = d_est200, cluster = ~id_perim)
+het_p <- tibble(pieces = levels(d_est200$pieces_c),
+                coef = coef(m_pieces)[paste0("pieces_c::", levels(d_est200$pieces_c), ":ips_std")],
+                se = se(m_pieces)[paste0("pieces_c::", levels(d_est200$pieces_c), ":ips_std")],
+                n = as.integer(table(d_est200$pieces_c)))
+
+round(c(p_interaction_familial = pvalue(m_fam)[["ips_std:familial"]],
+        p_interaction_prive = pvalue(m_priv)[["ips_std:prive_proche"]],
+        p_effet_constant_dans_le_temps = wald(m_per_diff, keep = "periode::", print = FALSE)$p), 4)
+```
+
+La prime se concentre sur les logements de trois pièces et plus (5,0 %) et les maisons (3,9 %). Une école privée proche ne change rien (p = 0,80). La prime baisse de 3,5 % (2021-2022) à 1,0 % (2024-2025), et le test rejette un effet constant.
+
+**Tableau 12.** Effet d'un écart-type d'IPS selon le logement, l'offre privée et la période (modèle M7)
+
+```{r}
+#| echo: false
+df <- tibble(g = esc(hetero$groupe), c = paste0(num(hetero$coef, 3), " (", num(hetero$se, 3), ")"), p = pv(hetero$p),
+             e = pc(hetero$pct, 1), n = ent(hetero$n))
+tableau(df, c("Groupe de ventes", "Coefficient (erreur standard)", "p-valeur", "Effet en \\%", "Ventes"),
+        c(3.6, 2.1, 1.2, 1.2, 1.2), c("l", "r", "r", "r", "r")) |>
+  row_spec(c(2, 4, 6), hline_after = TRUE)
+```
+
+**Graphique 4.** Effet d'un écart-type d'IPS selon le groupe de ventes
+
+```{r}
+#| fig-height: 3.4
+hg <- hetero |>
+  mutate(bloc = c("Type", "Type", "Taille", "Taille", "École privée", "École privée", "Période", "Période", "Période"),
+         bas = pct(coef - 1.96 * se), haut = pct(coef + 1.96 * se),
+         groupe = factor(groupe, levels = rev(groupe)),
+         bloc = factor(bloc, levels = c("Type", "Taille", "École privée", "Période")))
+g5 <- ggplot(hg, aes(pct, groupe)) +
+  geom_vline(xintercept = 0, colour = "grey50", linewidth = 0.4) +
+  geom_vline(xintercept = pct(b7), colour = col_orange, linetype = "dashed", linewidth = 0.4) +
+  geom_pointrange(aes(xmin = bas, xmax = haut), colour = col_bleu, size = 0.35, linewidth = 0.6) +
+  facet_grid(bloc ~ ., scales = "free_y", space = "free_y") +
+  scale_x_continuous(labels = virgule) +
+  labs(x = "Effet d'un écart-type d'IPS (%), intervalle à 95 % ; tirets : modèle M7 sur toute la bande", y = NULL) +
+  theme_graphique() + theme(strip.text.y = element_text(angle = 0, hjust = 0, size = 8.5), panel.grid.major.y = element_blank())
+g5
+```
+
+**Figure 3.** Effet d'un écart-type d'IPS selon le nombre de pièces
+
+```{r}
+#| fig-height: 3.7
+fig_pieces <- ggplot(het_p, aes(pieces, 100 * coef)) +
+  geom_hline(yintercept = 0, colour = "grey60", linewidth = 0.4) +
+  geom_pointrange(aes(ymin = 100 * (coef - 1.96 * se), ymax = 100 * (coef + 1.96 * se)), colour = col_bleu, size = 0.4, linewidth = 0.6) +
+  scale_x_discrete(labels = function(x) paste0(x, "\nn = ", nb(het_p$n[match(x, het_p$pieces)]))) +
+  scale_y_continuous(labels = label_number(decimal.mark = ",")) +
+  labs(x = "Nombre de pièces du logement (n : ventes)", y = "Coefficient de l'IPS (× 100)",
+       title = "Association entre l'IPS de l'école de secteur et le prix, selon la taille du logement",
+       caption = "Modèle M7 (bande de 200 m, effets fixes de frontière et de trimestre, tous les contrôles). Intervalles à 95 %, erreurs groupées par périmètre.\nSources : DVF, Éducation nationale, Insee, Nantes Métropole ; calculs des auteurs.") +
+  theme_fig()
+fig_pieces
+```
+
+L'effet monte avec la taille du logement : −6,5 % pour un studio, 7,6 % pour cinq pièces et plus.
+
+# Frontières et robustesse
+
+*Étape 8. Chaque test part du modèle M7 et en modifie un seul élément : échantillon, mesure de l'IPS, contrôles, erreurs standard ou méthode d'estimation.*
+
+## Les deux côtés d'une frontière
+
+Le test d'équilibre régresse chaque caractéristique sur l'IPS, à frontière donnée :
+
+\begin{align}
+\ln p_{it} &= \beta\,\mathrm{IPS}_{s(i)} + X_i'\delta + \mu_{b(i)} + \tau_t + \varepsilon_{it}, \qquad |d_i| \le 200 \text{ m} \tag{8}\\[3pt]
+C_{it} &= \alpha_1\,\mathrm{IPS}_{s(i)} + \mu_{b(i)} + \tau_t + v_{it} \qquad \text{(test d'équilibre, } H_0 : \alpha_1 = 0) \tag{9}
+\end{align}
+
+```{r}
+vars_eq <- c("lsurf", "pieces", "maison", "dependance", "tc100", "centre_km", "prive100",
+             "qpv", "l_nv", "part_soc", "tx_pauvrete", "part_av45", "part_ap90", "ecole100")
+# Test d'équilibre (tableau 13, équation 9) : chaque caractéristique est régressée sur l'IPS
+# avec effets fixes de frontière et de trimestre. Si alpha1 n'est pas significatif, la caractéristique
+# ne change pas d'un côté à l'autre de la frontière. Ligne l_nv (revenu du carreau) : p = 0,45.
+equilibre <- bind_rows(lapply(vars_eq, function(y) {
+  m <- feols(as.formula(paste(y, "~ ips_std | trimestre + id_frontiere")), data = d_est200, cluster = ~id_perim)
+  tibble(variable = y, alpha1 = coef(m)[["ips_std"]], se = se(m)[["ips_std"]], p = pvalue(m)[["ips_std"]])
+}))
+```
+
+À frontière donnée, le revenu du carreau ne change pas avec l'IPS (p = 0,45). Du côté de l'école la plus favorisée, les logements sont un peu plus petits, plus centraux, plus anciens et moins souvent en QPV.
+
+**Tableau 13.** Tests d'équilibre : chaque caractéristique régressée sur l'IPS, à frontière donnée
+
+```{r}
+#| echo: false
+lib_eq <- c(lsurf = "Log de la surface", pieces = "Nombre de pièces", maison = "Maison", dependance = "Dépendance",
+            tc100 = "Distance au tram ou busway (100 m)", centre_km = "Distance au centre (km)",
+            prive100 = "Distance à l'école privée (100 m)", qpv = "Quartier prioritaire",
+            l_nv = "Log du niveau de vie du carreau", part_soc = "Part de logements sociaux",
+            tx_pauvrete = "Taux de pauvreté du carreau", part_av45 = "Part de logements d'avant 1945",
+            part_ap90 = "Part de logements d'après 1990", ecole100 = "Distance à l'école de secteur (100 m)")
+df <- tibble(v = esc(lib_eq[equilibre$variable]), a = num(equilibre$alpha1, 3), s = num(equilibre$se, 3), p = pv(equilibre$p))
+tableau(df, c("Caractéristique", "$\\alpha_1$ (lien avec l'IPS)", "Erreur standard", "p-valeur"),
+        c(4.2, 1.9, 1.6, 1.4), c("l", "r", "r", "r"), jaune = which(equilibre$p < 0.05))
+```
+
+**Graphique 5.** Tests d'équilibre : statistique t du lien entre chaque caractéristique et l'IPS
+
+```{r}
+#| fig-height: 3.8
+eqg <- equilibre |>
+  mutate(v = lib_eq[variable], t = alpha1 / se, sig = ifelse(p < 0.05, "p < 0,05", "p ≥ 0,05"),
+         v = factor(v, levels = v[order(t)]))
+g6 <- ggplot(eqg, aes(t, v, colour = sig)) +
+  annotate("rect", xmin = -1.96, xmax = 1.96, ymin = -Inf, ymax = Inf, fill = "grey93") +
+  geom_vline(xintercept = 0, colour = "grey50", linewidth = 0.4) +
+  geom_segment(aes(x = 0, xend = t, yend = v), linewidth = 0.5) +
+  geom_point(size = 2) +
+  scale_colour_manual(values = c("p < 0,05" = col_orange, "p ≥ 0,05" = col_bleu), name = NULL) +
+  scale_x_continuous(labels = virgule) +
+  labs(x = "Statistique t de α1 (zone grise : |t| < 1,96)", y = NULL) +
+  theme_graphique() + theme(panel.grid.major.y = element_blank())
+g6
+```
+
+## Le saut de prix à la frontière
+
+Sur les frontières dont l'écart d'IPS dépasse 20 points, avec une pente de distance propre à chaque côté :
+
+\begin{equation}
+\ln p_{it} = \rho\,H_i + \phi_0\,d_i\,(1-H_i) + \phi_1\,d_i\,H_i + X_i'\delta + \mu_{b(i)} + \tau_t + \varepsilon_{it}
+\tag{16}
+\end{equation}
+
+$H_i = 1$ du côté de l'école au plus fort IPS ; $\rho$ est le saut de prix à la frontière.
+
+**Figure 4.** Prix de part et d'autre des frontières à fort écart d'IPS
+
+```{r}
+#| fig-height: 3.7
+fr_fort <- frontieres$id_frontiere[which(frontieres$ecart_ips > 20)]
+d_rd <- d_est200 |> filter(id_frontiere %in% fr_fort, !is.na(cote_haut))
+m_res <- feols(as.formula(paste("lprix ~", ctrl_logement, "| trimestre + id_frontiere")), data = d_rd)
+d_rd$residu <- resid(m_res)
+tranches <- d_rd |> mutate(tranche = floor(dist_signee / 20) * 20 + 10) |>
+  group_by(tranche, cote_haut) |> summarise(r = mean(residu), n = n(), se = sd(residu) / sqrt(n()))
+fig_rd <- ggplot(tranches, aes(tranche, r)) +
+  geom_vline(xintercept = 0, colour = "grey50", linewidth = 0.4) +
+  geom_hline(yintercept = 0, colour = "grey85", linewidth = 0.3) +
+  geom_smooth(data = d_rd, aes(dist_signee, residu, group = cote_haut), method = "lm", formula = y ~ x, se = TRUE,
+              colour = col_bleu, fill = seq_bleu[2], linewidth = 0.7) +
+  geom_pointrange(aes(ymin = r - 1.96 * se, ymax = r + 1.96 * se), colour = seq_bleu[6], size = 0.25, linewidth = 0.4) +
+  annotate("text", x = -bande + 5, y = Inf, vjust = 1.5, hjust = 0, label = "côté de l'école à IPS plus bas", size = 3, colour = "grey30") +
+  annotate("text", x = bande - 5, y = Inf, vjust = 1.5, hjust = 1, label = "côté de l'école à IPS plus élevé", size = 3, colour = "grey30") +
+  scale_y_continuous(labels = label_number(decimal.mark = ",")) +
+  labs(x = "Distance signée à la frontière (m)", y = "Log du prix au m², résidu",
+       title = "Prix de part et d'autre des frontières à fort écart d'IPS (plus de 20 points)",
+       caption = sprintf("%s ventes, %d frontières. Résidus d'une régression sur les caractéristiques du logement et les effets fixes de frontière et de trimestre.\nMoyennes par tranche de 20 m et intervalles à 95 %%. Sources : DVF, Éducation nationale, Nantes Métropole ; calculs des auteurs.",
+                         nb(nrow(d_rd)), length(unique(d_rd$id_frontiere)))) +
+  theme_fig()
+fig_rd
+
+# Saut à la frontière : indicatrice de côté et pentes de distance propres à chaque côté
+# Saut à la frontière (équation 16), sur les 37 frontières à plus de 20 points d'écart :
+#   cote_haut = 1 du côté de l'école à IPS élevé : son coefficient est le saut de prix à la limite ;
+#   i(cote_haut, dist_frontiere / 100) : une pente de distance différente de chaque côté.
+# Résultat : -2,1 %, p = 0,52 (pas de marche nette au tracé).
+m_saut <- feols(as.formula(paste("lprix ~ cote_haut + i(cote_haut, dist_frontiere / 100) +", ctrl_logement, "+", ctrl_amenites, "+", ctrl_voisinage, "| trimestre + id_frontiere")),
+                data = d_rd, cluster = ~id_perim)
+round(c(saut_pct = pct(coef(m_saut)[["cote_haut"]]), p = pvalue(m_saut)[["cote_haut"]], ventes = nobs(m_saut),
+        frontieres = length(unique(d_rd$id_frontiere)),
+        ecart_ips_moyen = mean(frontieres$ecart_ips[frontieres$id_frontiere %in% unique(d_rd$id_frontiere)])), 2)
+```
+
+Sur les 37 frontières où l'écart d'IPS dépasse 20 points (3 672 ventes), le saut exactement à la limite n'est pas significatif : −2,1 % (p = 0,52).
+
+## L'IPS de 2016 à la place de l'IPS de 2020
+
+L'IPS de la même école à la rentrée 2016 aurait pu servir d'instrument, comme au tutoriel 4 : il est très lié à l'IPS de 2020. Mais il n'est pas entièrement valide, car il reflète aussi des caractéristiques durables du quartier qui agissent directement sur les prix : la condition d'exclusion n'est pas assurée (dossier, section 5.7). On ne l'utilise donc pas comme instrument. On réestime simplement M7 en remplaçant l'IPS de 2020 par celui de 2016, sur les mêmes ventes, pour comparer les deux coefficients.
+
+L'IPS de 2016 porte sur des élèves de CM2 d'environ 2011 à 2015, donc encore plus tôt avant les ventes. Si une partie de l'effet de M7 venait de la causalité inverse (des familles aisées arrivées dans le secteur, qui font monter à la fois les prix et l'IPS), le coefficient devrait baisser quand on prend cette mesure plus ancienne.
+
+\begin{align}
+\text{IPS de 2020 (M7) :}\quad \ln p_{it} &= \beta_{2020}\,\mathrm{IPS}^{2020}_{s(i)} + X_i'\delta + \mu_{b(i)} + \tau_t + \varepsilon_{it} \tag{10}\\[3pt]
+\text{IPS de 2016 :}\quad \ln p_{it} &= \beta_{2016}\,\mathrm{IPS}^{2016}_{s(i)} + X_i'\delta + \mu_{b(i)} + \tau_t + \varepsilon_{it} \tag{11}
+\end{align}
+
+```{r}
+# Ventes de la bande dont l'école avait déjà un IPS en 2016 : 14 915 ventes, 59 périmètres
+# (une école de secteur n'a pas d'IPS en 2016).
+d_16 <- d_est200 |> filter(!is.na(ips2016_std))
+# m7_2020 : M7 tel quel (IPS 2020) sur ces ventes : 0,025 (p = 0,007), soit 2,5 %
+# m7_2016 : même modèle, mais l'IPS 2016 remplace l'IPS 2020 : 0,026 (p = 0,003), soit 2,7 %
+# ips2016_std est centré-réduit sur son propre écart-type (s_ips16 = 23,4 points) : les deux
+# coefficients se lisent donc tous les deux « pour un écart-type d'IPS ».
+# Si la causalité inverse gonflait M7, le coefficient baisserait avec l'IPS 2016. Il ne baisse pas.
+f_M7_2016 <- as.formula(paste("lprix ~ ips2016_std +", ctrl_logement, "+", ctrl_amenites, "+", ctrl_voisinage,
+                              "| trimestre + id_frontiere"))
+m7_2020 <- feols(f_M$M7, data = d_16, cluster = ~id_perim)
+m7_2016 <- feols(f_M7_2016, data = d_16, cluster = ~id_perim)
+comp_16 <- tibble(
+  mesure = c("IPS de la rentrée 2020 (M7)", "IPS de la rentrée 2016 (à la place de 2020)"),
+  cohortes = c("2015 à 2019", "2011 à 2015"),
+  coef = c(coef(m7_2020)[["ips_std"]], coef(m7_2016)[["ips2016_std"]]),
+  se = c(se(m7_2020)[["ips_std"]], se(m7_2016)[["ips2016_std"]]),
+  p = c(pvalue(m7_2020)[["ips_std"]], pvalue(m7_2016)[["ips2016_std"]]),
+  n = c(nobs(m7_2020), nobs(m7_2016))) |>
+  mutate(pct = pct(coef))
+# Lien entre les deux mesures : corrélation de 0,98 entre les 60 écoles de secteur, de 0,98 entre les ventes
+round(c(cor_ecoles = cor(secteurs$ips_moy, secteurs$ips_2016, use = "complete.obs"),
+        cor_ventes = cor(d_16$ips_std, d_16$ips2016_std), ecart_type_ips2016 = s_ips16,
+        perimetres = length(unique(d_16$id_perim))), 3)
+comp_16
+```
+
+Les deux mesures sont corrélées à 0,98. Avec l'IPS de 2016, le coefficient ne baisse pas : 0,026 (2,7 %, p = 0,003) contre 0,025 (2,5 %, p = 0,007) avec l'IPS de 2020 sur les mêmes ventes. Rien n'indique donc que la causalité inverse gonfle le résultat de M7. Cette comparaison ne règle pas le tri ancien des familles, que l'IPS de 2016 reflète aussi.
+
+**Tableau 14.** Modèle M7 avec l'IPS de 2020 ou avec l'IPS de 2016, sur les mêmes ventes
+
+```{r}
+#| echo: false
+df <- tibble(e = comp_16$mesure, k = comp_16$cohortes, c = num(comp_16$coef, 3), s = num(comp_16$se, 3),
+             p = pv(comp_16$p), e2 = pc(comp_16$pct, 1), n = ent(comp_16$n))
+tableau(df, c("Mesure de l'IPS (bande, contrôles de M7)", "Élèves de CM2 (environ)", "Coefficient", "Erreur standard", "p-valeur", "Effet en \\%", "Ventes"),
+        c(3.4, 1.6, 1.5, 1.4, 1.3, 1.3, 1.1), c("l", "l", "r", "r", "r", "r", "r"))
+```
+
+## Dépendance spatiale
+
+Les erreurs groupées par périmètre (5) autorisent les ventes d'un même périmètre à avoir des erreurs liées. L'indice de Moran mesure en plus la ressemblance des résidus de ventes voisines, avec une matrice $W$ qui relie chaque vente à ses 10 plus proches voisines ; un modèle à erreurs spatiales (SEM) en tient compte.
+
+\begin{align}
+\widehat{V}_{\mathrm{grappes}}\bigl(\hat\beta\bigr) &= \bigl(X'X\bigr)^{-1}\Bigl(\sum_{g=1}^{G} X_g'\,\hat u_g\,\hat u_g'\,X_g\Bigr)\bigl(X'X\bigr)^{-1}, \qquad G = `r ent(n_grappes7)` \text{ périmètres} \tag{5}\\[4pt]
+I &= \frac{n}{S_0}\,\frac{\hat e' W \hat e}{\hat e'\hat e}, \qquad S_0 = \sum_i\sum_j w_{ij} = n \tag{12}\\[3pt]
+\ln p &= X\beta + u, \qquad u = \lambda\,W u + e \tag{13}
+\end{align}
+
+```{r}
+# Indice de Moran des résidus de M7 (10 plus proches voisins, matrice symétrisée et normalisée en ligne)
+# knearneigh(k = 10) relie chaque vente à ses 10 plus proches voisines ; nb2listw en fait la matrice W.
+# lm.morantest calcule l'indice de Moran des résidus de M7 (0,171). M7 est réestimé avec lm() pour cela,
+# et stopifnot() vérifie qu'on retrouve exactement le même coefficient qu'avec feols.
+voisins10 <- suppressWarnings(make.sym.nb(knn2nb(knearneigh(st_coordinates(est200), k = 10))))
+W <- nb2listw(voisins10, style = "W")
+f_lm <- as.formula(paste("lprix ~ ips_std +", ctrl_logement, "+", ctrl_amenites, "+", ctrl_voisinage, "+ factor(trimestre) + factor(id_frontiere)"))
+m7_lm <- lm(f_lm, data = d_est200)
+stopifnot(abs(coef(m7_lm)[["ips_std"]] - coef(M$M7)[["ips_std"]]) < 1e-8)
+moran <- lm.morantest(m7_lm, W)
+
+# SEM : on retire d'abord les effets fixes en centrant les variables dans chaque groupe (Frisch-Waugh-Lovell),
+# sinon l'estimation directe avec plus de 150 effets fixes demande trop de mémoire
+X7 <- model.matrix(M$M7, type = "rhs"); X7 <- X7[, colnames(X7) %in% names(coef(M$M7))]
+Y7 <- model.matrix(M$M7, type = "lhs")
+centre_fe <- as.data.frame(demean(cbind(Y7, X7), f = d_est200[obs(M$M7), c("trimestre", "id_frontiere")]))
+names(centre_fe) <- make.names(c("y", colnames(X7)))
+f_centre <- as.formula(paste("y ~ 0 +", paste(names(centre_fe)[-1], collapse = " + ")))
+stopifnot(abs(coef(lm(f_centre, data = centre_fe))[["ips_std"]] - coef(M$M7)[["ips_std"]]) < 1e-8)
+# Modèle à erreurs spatiales (équation 13) : u = lambda W u + e.
+# Résultat : lambda = 0,50 et coefficient de l'IPS = 0,027 (objet sem_ips).
+m_sem <- errorsarlm(f_centre, data = centre_fe, listw = W, method = "Matrix", quiet = TRUE)
+sem_ips <- summary(m_sem)$Coef["ips_std", ]
+
+round(c(moran_I = moran$estimate[["Observed Moran I"]], lambda_sem = m_sem$lambda), 3)
+```
+
+Les résidus restent liés dans l'espace (Moran = 0,171), surtout entre logements d'un même immeuble. Le SEM (λ = 0,50) donne un coefficient très proche (0,027) : la dépendance spatiale ne change pas le résultat.
+
+**Tableau 15.** Prise en compte de la dépendance spatiale
+
+```{r}
+#| echo: false
+b7_ <- coef(M$M7)[["ips_std"]]
+df <- tibble(
+  m = c("Erreurs groupées par périmètre (M7)",
+        paste0("Modèle à erreurs spatiales (10 voisins), $\\lambda$ = ", num(m_sem$lambda, 2)),
+        "Indice de Moran des résidus de M7"),
+  c = c(num(b7_, 3), num(sem_ips[["Estimate"]], 3), num(moran$estimate[["Observed Moran I"]], 3)),
+  s = c(num(se7, 3), num(sem_ips[["Std. Error"]], 3), ""),
+  p = c(pv(pvalue(M$M7)[["ips_std"]]), "", paste0("z = ", num(as.numeric(moran$statistic), 1), " ; p ", pv(moran$p.value))))
+tableau(df, c("Méthode", "Coefficient de l'IPS", "Erreur standard", "p-valeur ou intervalle"),
+        c(4.2, 1.5, 1.4, 2.8), c("l", "r", "r", "r"))
+```
+
+**Carte 8.** Résidus du modèle principal, par carreau
+
+```{r}
+#| fig-height: 5.8
+est200$residu_m7 <- resid(M$M7)
+res_car <- carreaux |> inner_join(agreg_carreaux(est200, "residu_m7"), by = "id_carreau")
+lim <- max(abs(quantile(res_car$moy, c(0.02, 0.98))))
+carte8 <- ggplot() +
+  geom_sf(data = nantes, fill = "grey95", colour = NA) +
+  geom_sf(data = res_car, aes(fill = pmax(pmin(moy, lim), -lim)), colour = NA) +
+  geom_sf(data = perim, fill = NA, colour = "grey45", linewidth = 0.2) +
+  scale_fill_gradient2(low = div_bas, mid = div_mil, high = div_haut, midpoint = 0, limits = c(-lim, lim),
+                       name = "Résidu moyen\n(log prix/m²)", labels = label_number(accuracy = 0.05, decimal.mark = ",")) +
+  echelle_nord(nantes, 1000) +
+  labs(title = "Résidus du modèle principal (M7), par carreau de 200 m",
+       subtitle = sprintf("Au moins 5 ventes par carreau. Rouge : prix plus élevé que prévu. I de Moran des résidus (10 voisins) : %s.", fr(moran$estimate[["Observed Moran I"]], 3)),
+       caption = "Sources : DVF géolocalisées, Éducation nationale, Insee, Nantes Métropole ; calculs des auteurs.") +
+  theme_carte()
+carte8
+```
+
+Pas de grande zone rouge ou bleue, seulement des carreaux isolés : la dépendance qui reste est très locale.
+
+## La largeur de la bande
+
+**Figure 5.** Effet de l'IPS selon la distance maximale à la frontière
+
+```{r}
+#| fig-height: 3.4
+bandes <- c(50, 100, 150, 200, 300, 400, Inf)
+# Figure 5 : M7 réestimé pour chaque largeur de bande h (50 m, 100 m, ..., toutes les ventes).
+# rob_bande contient pour chaque h le coefficient, l'erreur standard, la p-valeur et le nombre de ventes.
+# À 50 m : p = 0,19 ; à 100 m : p = 0,066 ; à 200 m on retrouve M7.
+rob_bande <- bind_rows(lapply(bandes, function(h) {
+  d <- d_est |> filter(dist_frontiere <= h) |> group_by(id_frontiere) |> filter(n() > 1) |> ungroup()
+  m <- feols(f_M$M7, data = d, cluster = ~id_perim)
+  tibble(bande = ifelse(is.finite(h), paste(h, "m"), "toutes"), coef = coef(m)[["ips_std"]], se = se(m)[["ips_std"]],
+         p = pvalue(m)[["ips_std"]], n = nobs(m))
+})) |> mutate(bande = factor(bande, levels = bande))
+fig_bande <- ggplot(rob_bande, aes(bande, 100 * coef)) +
+  geom_hline(yintercept = 0, colour = "grey60", linewidth = 0.4) +
+  geom_pointrange(aes(ymin = 100 * (coef - 1.96 * se), ymax = 100 * (coef + 1.96 * se)), colour = col_bleu, size = 0.4, linewidth = 0.6) +
+  scale_x_discrete(labels = function(x) paste0(x, "\nn = ", nb(rob_bande$n[match(x, rob_bande$bande)]))) +
+  scale_y_continuous(labels = label_number(decimal.mark = ",")) +
+  labs(x = "Distance maximale à la frontière (n : ventes)", y = "Coefficient de l'IPS (× 100)",
+       title = "Sensibilité à la largeur de la bande",
+       caption = "Spécification M7. Intervalles à 95 %, erreurs groupées par périmètre. Sources : DVF, Éducation nationale, Insee, Nantes Métropole ; calculs des auteurs.") +
+  theme_fig()
+fig_bande
+rob_bande |> mutate(pct = round(pct(coef), 1), p = round(p, 3)) |> select(bande, pct, p, n)
+```
+
+L'effet reste positif quelle que soit la bande, mais il n'est plus significatif au seuil de 5 % à 50 m (p = 0,19) et à 100 m (p = 0,066).
+
+## Les autres tests de robustesse
+
+Chaque ligne modifie un seul élément du modèle principal M7.
+
+```{r}
+rhs <- function(...) paste(c(...), collapse = " + ")
+rhs_ref <- rhs(ctrl_logement, ctrl_amenites, ctrl_voisinage)
+# estimer_m7() réestime M7 en changeant UN élément : les données (d), le traitement, les contrôles ou les poids.
+# Elle renvoie le coefficient du traitement, son erreur standard, sa p-valeur et le nombre de ventes.
+# La liste `variantes` plus bas donne les lignes du tableau 16 et du graphique 6, dans l'ordre :
+# nom de la variante, données, traitement, contrôles, poids.
+estimer_m7 <- function(d, traitement = "ips_std", rhs_ctrl = rhs_ref, poids = NULL) {
+  d <- d |> filter(!is.na(.data[[traitement]])) |> group_by(id_frontiere) |> filter(n() > 1) |> ungroup()
+  f <- as.formula(paste("lprix ~", traitement, "+", rhs_ctrl, "| trimestre + id_frontiere"))
+  m <- if (is.null(poids)) feols(f, data = d, cluster = ~id_perim) else feols(f, data = d, cluster = ~id_perim, weights = d[[poids]])
+  tibble(coef = coef(m)[[traitement]], se = se(m)[[traitement]], p = pvalue(m)[[traitement]], n = nobs(m))
+}
+# Toutes les ventes de la bande, y compris celles dont l'affectation a changé entre 2020 et 2026
+d_toutes_aff <- st_drop_geometry(base) |>
+  filter(nantes == 1, !is.na(id_perim), avec_ips == 1, !is.na(nv_moyen), dist_frontiere <= bande) |>
+  filter(if_all(all_of(setdiff(vars_modele, "code_iris")), ~ !is.na(.x)))
+# Prix au m² entre les centiles 5 et 95
+bornes5 <- d_est200 |> group_by(type_local) |> summarise(q05 = quantile(prix_m2, 0.05), q95 = quantile(prix_m2, 0.95))
+d_t5 <- d_est200 |> left_join(bornes5, by = "type_local") |> filter(prix_m2 >= q05, prix_m2 <= q95)
+# Un poids égal par immeuble
+d_w <- d_est200 |> group_by(id_point) |> mutate(poids_point = 1 / n()) |> ungroup()
+rhs_sans_qpv <- rhs(ctrl_logement, "tc100 + centre_km + prive100", ctrl_voisinage)
+rhs_nv500 <- rhs(ctrl_logement, ctrl_amenites, "l_nv500 + part_soc + part_av45 + part_ap90")
+rhs_pentes <- rhs(ctrl_logement, ctrl_amenites, ctrl_voisinage, "i(cote_haut, dist_frontiere)")
+variantes <- list(
+  list("Référence (M7)", d_est200, "ips_std", rhs_ref, NULL),
+  list("Toutes les ventes, y compris à affectation changée (périmètres 2026)", d_toutes_aff, "ips_std", rhs_ref, NULL),
+  list("Ventes de 2024 et 2025 seulement (proches de la carte 2026)", filter(d_est200, annee >= 2024), "ips_std", rhs_ref, NULL),
+  list("Traitement : IPS moyen 2022-2024 (pendant les ventes)", d_est200, "ips2224_std", rhs_ref, NULL),
+  list("Traitement : IPS moyen 2018-2020 (avant les ventes)", d_est200, "ips1820_std", rhs_ref, NULL),
+  list("Traitement : IPS de la rentrée précédant la vente", d_est200, "ips_annee_z", rhs_ref, NULL),
+  list("Traitement : école en REP ou REP+ (indicatrice)", d_est200, "rep_dum", rhs_ref, NULL),
+  list("Sans le QPV parmi les contrôles", d_est200, "ips_std", rhs_sans_qpv, NULL),
+  list("Revenu du voisinage dans un rayon de 500 m", d_est200, "ips_std", rhs_nv500, NULL),
+  list("Hors carreaux Filosofi imputés", filter(d_est200, carreau_impute == 0), "ips_std", rhs_ref, NULL),
+  list("Prix au m² entre les centiles 5 et 95", d_t5, "ips_std", rhs_ref, NULL),
+  list("Pentes de la distance à la frontière propres à chaque côté", filter(d_est200, !is.na(cote_haut)), "ips_std", rhs_pentes, NULL),
+  list("Hors ventes plus proches de la limite communale que de la frontière", filter(d_est200, dist_limite_com >= dist_frontiere), "ips_std", rhs_ref, NULL),
+  list("Un poids égal par immeuble (1 / ventes au même point)", d_w, "ips_std", rhs_ref, "poids_point"))
+rob <- bind_rows(lapply(variantes, function(l) estimer_m7(l[[2]], l[[3]], l[[4]], l[[5]]) |> mutate(variante = l[[1]], .before = 1)))
+# Autres façons de calculer l'erreur standard du modèle principal
+# Les deux lignes vertes du graphique 6 : même coefficient que M7, seule l'erreur standard change
+# (grappes par frontière, puis grappes par périmètre et par frontière).
+inference <- tibble(
+  variante = c("Erreurs groupées par frontière", "Erreurs groupées par périmètre et par frontière"),
+  coef = b7, se = c(se(summary(M$M7, cluster = ~id_frontiere))[["ips_std"]], se(summary(M$M7, cluster = ~id_perim + id_frontiere))[["ips_std"]]),
+  n = nobs(M$M7)) |> mutate(p = 2 * pnorm(-abs(coef / se)))
+rob <- bind_rows(rob, inference) |> mutate(pct = pct(coef))
+```
+
+L'effet reste positif dans toutes les variantes qui gardent l'IPS comme traitement (de 0,9 % à 3,9 %). Deux variantes perdent la significativité : les ventes de 2024-2025 seules et les pentes propres à chaque côté de la frontière.
+
+**Tableau 16.** Tests de robustesse : chaque ligne modifie un seul élément du modèle M7
+
+```{r}
+#| echo: false
+df <- tibble(v = esc(rob$variante), c = paste0(num(rob$coef, 3), " (", num(rob$se, 3), ")"), p = pv(rob$p), e = pc(rob$pct, 1), n = ent(rob$n))
+tableau(df, c("Variante (un seul changement par rapport à M7)", "Coefficient (erreur standard)", "p-valeur", "Effet en \\%", "Ventes"),
+        c(4.6, 1.9, 1.0, 1.1, 1.0), c("l", "r", "r", "r", "r"), taille = 8.5, jaune = 1) |>
+  row_spec(nrow(rob) - 2, hline_after = TRUE)
+```
+
+**Graphique 6.** Effet d'un écart-type d'IPS dans chaque test de robustesse
+
+```{r}
+#| fig-height: 5.2
+rg <- rob |>
+  mutate(lo = pct(coef - 1.96 * se), hi = pct(coef + 1.96 * se),
+         groupe = case_when(row_number() == 1 ~ "Référence",
+                            grepl("^Traitement", variante) ~ "Autre traitement",
+                            grepl("^Erreurs", variante) ~ "Autre erreur standard",
+                            TRUE ~ "Autre échantillon ou contrôle"),
+         v = factor(variante, levels = rev(variante)))
+g8 <- ggplot(rg, aes(pct, v, colour = groupe)) +
+  geom_vline(xintercept = 0, colour = "grey50", linewidth = 0.4) +
+  geom_vline(xintercept = rg$pct[1], colour = col_bleu, linetype = "dashed", linewidth = 0.35) +
+  geom_pointrange(aes(xmin = lo, xmax = hi), size = 0.3, linewidth = 0.6) +
+  scale_colour_manual(values = c("Référence" = col_bleu, "Autre échantillon ou contrôle" = "grey35",
+                                 "Autre traitement" = col_orange, "Autre erreur standard" = col_vert), name = NULL) +
+  scale_y_discrete(labels = function(x) str_wrap(x, 52)) +
+  scale_x_continuous(labels = virgule) +
+  labs(x = "Effet en %, intervalle à 95 %", y = NULL) +
+  guides(colour = guide_legend(nrow = 2)) +
+  theme_graphique() + theme(panel.grid.major.y = element_blank(), axis.text.y = element_text(size = 7.5))
+g8
+```
+
+## Quel IPS retenir : avant ou pendant les ventes ?
+
+```{r}
+d_choix <- d_est200 |> filter(!is.na(ips_std), !is.na(ips2224_std), !is.na(ips1820_std))
+# Les trois mesures de l'IPS estimées sur exactement les mêmes ventes (d_choix) : 2,4 % à 2,6 %.
+choix_ips <- tibble::tribble(
+  ~option, ~traitement, ~cohortes_cm2, ~avant, ~methode, ~cohortes_communes_2016,
+  "Rentrée 2020 (traitement principal)", "ips_std", "environ 2015 à 2019", "oui", "ancienne", 1,
+  "Moyenne des rentrées 2018 à 2020", "ips1820_std", "environ 2013 à 2019", "oui", "ancienne", 3,
+  "Moyenne des rentrées 2022 à 2024", "ips2224_std", "environ 2017 à 2023", "en partie", "nouvelle", 0)
+choix_ips <- bind_cols(choix_ips, bind_rows(lapply(choix_ips$traitement, function(tr) estimer_m7(d_choix, tr)))) |>
+  mutate(pct = pct(coef))
+round(c(ventes = nrow(d_choix), cor_2020_1820 = cor(d_choix$ips_std, d_choix$ips1820_std),
+        cor_2020_2224 = cor(d_choix$ips_std, d_choix$ips2224_std)), 3)
+```
+
+Sur les mêmes ventes, les trois mesures sont corrélées à 0,998 et 0,974 avec l'IPS 2020, et l'effet reste entre 2,4 % et 2,6 %.
+
+## Un test placebo
+
+Le placebo porte sur les locaux d'activité : personne n'achète un commerce ou un bureau pour l'école de secteur. Mêmes filtres que pour les logements ; les effets fixes de trimestre deviennent des effets fixes d'année, faute de ventes en nombre suffisant.
+
+```{r}
+locaux <- dvf_brut |>
+  filter(code_commune == "44109", nature_mutation == "Vente") |>
+  group_by(id_mutation) |>
+  filter(sum(type_local %in% c("Appartement", "Maison")) == 0, sum(type_local %in% "Local industriel. commercial ou assimilé") == 1,
+         n_distinct(valeur_fonciere) == 1) |>
+  ungroup() |>
+  filter(type_local == "Local industriel. commercial ou assimilé") |>
+  transmute(id_mutation, date = as.Date(date_mutation), valeur = as.numeric(valeur_fonciere),
+            surface = as.numeric(surface_reelle_bati), longitude = as.numeric(longitude), latitude = as.numeric(latitude)) |>
+  distinct(id_mutation, .keep_all = TRUE) |>
+  filter(!is.na(longitude), !is.na(valeur), valeur > 0, !is.na(surface), surface >= 10) |>
+  mutate(prix_m2 = valeur / surface) |>
+  filter(prix_m2 >= quantile(prix_m2, p_bas), prix_m2 <= quantile(prix_m2, p_haut)) |>
+  st_as_sf(coords = c("longitude", "latitude"), crs = 4326) |> st_transform(crs = crs_l93) |>
+  st_join(perim |> select(id_perim), left = FALSE) |> group_by(id_mutation) |> slice(1) |> ungroup()
+locaux <- rattacher_frontiere(locaux) |>
+  left_join(secteurs |> select(id_perim, ips_moy), by = "id_perim") |>
+  filter(!is.na(ips_moy)) |>
+  mutate(ips_std = (ips_moy - m_ips) / s_ips, lprix = log(prix_m2), lsurf = log(surface), annee = format(date, "%Y")) |>
+  st_drop_geometry()
+# Placebo (tableau 17) : même modèle simple (log prix ~ IPS + log surface | année + frontière)
+# sur les commerces et bureaux. On n'attend aucun effet. m_lg = même spécification sur les logements, pour comparaison.
+f_pl <- lprix ~ ips_std + lsurf | annee + id_frontiere
+m_pl <- feols(f_pl, data = locaux, cluster = ~id_perim)
+m_pl200 <- feols(f_pl, data = filter(locaux, dist_frontiere <= bande), cluster = ~id_perim)
+m_lg <- feols(f_pl, data = d_est200 |> mutate(annee = as.character(annee)), cluster = ~id_perim)
+placebo <- tibble(m = list(m_pl, m_pl200, m_lg)) |>
+  mutate(pct = sapply(m, function(x) pct(coef(x)[["ips_std"]])), p = sapply(m, function(x) pvalue(x)[["ips_std"]]), n = sapply(m, nobs))
+```
+
+Le placebo ne montre aucun effet positif de l'IPS sur le prix des locaux d'activité, alors que la même spécification en trouve un sur les logements.
+
+**Tableau 17.** Test placebo sur les locaux d'activité
+
+```{r}
+#| echo: false
+df <- tibble(
+  t = c("Placebo : locaux d'activité, toutes distances", "Placebo : locaux d'activité à moins de 200 m",
+        "Logements, même spécification que le placebo"),
+  r = c(paste0(pc(placebo$pct[1:2], 1), " (p = ", num(placebo$p[1:2], 2), ") ; ", ent(placebo$n[1:2]), " ventes"),
+        paste0(pc(placebo$pct[3], 1), " (p = ", num(placebo$p[3], 3), ")")),
+  l = c("pas d'effet positif de l'IPS sur les commerces et bureaux", "idem, mais estimation imprécise",
+        "référence : l'effet existe pour les logements"))
+tableau(df, c("Test", "Résultat", "Lecture"), c(3.3, 3.0, 3.7), c("l", "l", "l"))
+```
+
+# Annexe A : coefficients complets des modèles M1 à M7
+
+*Étape 9. Tableau complet des coefficients des sept modèles.*
+
+**Tableau 18.** Coefficients de tous les contrôles
+
+```{r}
+#| echo: false
+lignes_b <- c(ips_std = "IPS (un écart-type)", lsurf = "Log de la surface", pieces_c2 = "2 pièces", pieces_c3 = "3 pièces",
+              pieces_c4 = "4 pièces", `pieces_c5+` = "5 pièces et plus", maison = "Maison", dependance = "Dépendance",
+              lterrain = "Log du terrain (maisons)", tc100 = "Distance au tram ou busway (100 m)",
+              centre_km = "Distance au centre (km)", prive100 = "Distance à l'école privée (100 m)",
+              qpv = "Quartier prioritaire", l_nv = "Log du niveau de vie du carreau", part_soc = "Part de logements sociaux",
+              part_av45 = "Part de logements d'avant 1945", part_ap90 = "Part de logements d'après 1990")
+corps <- t(sapply(names(lignes_b), function(v) sapply(mods, function(m) cellule(v, m))))
+df <- as.data.frame(rbind(corps, "R² within" = num(stats_M$wr2, 3)), stringsAsFactors = FALSE)
+df <- cbind(Variable = esc(c(unname(lignes_b), "R² within")), df)
+tableau(df, c("", mods), c(2.9, rep(1, 7)), c("l", rep("c", 7)), taille = 8) |>
+  row_spec(nrow(corps), hline_after = TRUE)
+```
+
+# Annexe B : où retrouver chaque chiffre
+
+Chaque ligne donne un chiffre cité dans le dossier ou à l'oral, sa valeur recalculée par le code, et l'objet R qui le contient. Si un objet manque (par exemple après une modification du code), ce chunk affiche l'erreur sans bloquer le rendu.
+
+**Tableau 19.** Chiffres clés et objets R correspondants
+
+```{r}
+#| label: chiffres-cles
+#| error: true
+v <- function(x, d = 1) num(x, d)
+ligne <- function(resultat, valeur, objet) tibble(`Résultat` = resultat, Valeur = valeur, `Objet R` = objet)
+chiffres <- bind_rows(
+  ligne("Ventes, échantillon principal", ent(sum(base$echantillon_principal)), "sum(base$echantillon_principal)"),
+  ligne("Ventes à moins de 200 m d'une frontière", ent(sum(base$bande200)), "sum(base$bande200)"),
+  ligne("Ventes utilisées dans M7", ent(nobs(M$M7)), "nobs(M$M7)"),
+  ligne("Ventes à affectation stable (%)", v(100 * mean(ventes$affectation_stable[!is.na(ventes$id_perim)])), "ventes$affectation_stable"),
+  ligne("École la plus proche = école de secteur (%)", v(100 * mean(est$meme_ecole), 0), "est$meme_ecole"),
+  ligne("IPS des écoles de secteur : minimum", v(min(ref_ips$ips_moy)), "ref_ips$ips_moy"),
+  ligne("IPS des écoles de secteur : maximum", v(max(ref_ips$ips_moy)), "ref_ips$ips_moy"),
+  ligne("Un écart-type d'IPS (points)", v(s_ips), "s_ips"),
+  ligne("Nombre de frontières", ent(nrow(frontieres)), "nrow(frontieres)"),
+  ligne("Écart d'IPS médian entre les deux côtés", v(median(frontieres$ecart_ips, na.rm = TRUE)), "frontieres$ecart_ips"),
+  ligne("Corrélation IPS-revenu entre périmètres", v(cor(rev_perim$ips_moy, rev_perim$nv_perim, use = "complete.obs"), 2), "rev_perim"),
+  ligne("Prix moyen au m², échantillon principal (€)", ent(desc_comp$moyenne_principal[desc_comp$variable == "prix_m2"]), "desc_comp"),
+  ligne("Effet d'un écart-type d'IPS, M1 (%)", v(stats_M$pct[stats_M$modele == "M1"]), "stats_M$pct"),
+  ligne("Effet d'un écart-type d'IPS, M3 (%)", v(stats_M$pct[stats_M$modele == "M3"]), "stats_M$pct"),
+  ligne("Effet d'un écart-type d'IPS, M4 (%)", v(stats_M$pct[stats_M$modele == "M4"]), "stats_M$pct"),
+  ligne("Effet d'un écart-type d'IPS, M7 (%)", v(stats_M$pct[stats_M$modele == "M7"]), "stats_M$pct"),
+  ligne("Coefficient de l'IPS, M7", v(b7, 4), "coef(M$M7)[['ips_std']]"),
+  ligne("Erreur standard, M7", v(se7, 4), "se(M$M7)[['ips_std']]"),
+  ligne("p-valeur, M7", v(pvalue(M$M7)[["ips_std"]], 3), "pvalue(M$M7)[['ips_std']]"),
+  ligne("Intervalle à 95 %, M7 (%)", paste(v(effets$pct_1et_bas[effets$modele == "M7"]), "à", v(effets$pct_1et_haut[effets$modele == "M7"])), "effets"),
+  ligne("Effet en euros, trois-pièces médian", ent(euros$euros_1et[1]), "euros$euros_1et"),
+  ligne("Effet en euros, maison médiane", ent(euros$euros_1et[3]), "euros$euros_1et"),
+  ligne("Effet en euros par m²", ent(median(d_est200$prix_m2) * (exp(b7) - 1)), "median(d_est200$prix_m2) * (exp(b7) - 1)"),
+  ligne("Biais dû à l'oubli de la distance au centre", v(signes$produit[signes$variable == "centre_km"], 3), "signes$produit"),
+  ligne("Effet d'un km de plus du centre, M7 (%)", v(pct(cm7[["centre_km"]])), "pct(cm7[['centre_km']])"),
+  ligne("Effet, logements de 3 pièces et plus (%)", v(hetero$pct[hetero$groupe == "Logements de 3 pièces et plus"]), "hetero"),
+  ligne("p-valeur de l'interaction école privée (H4)", v(pvalue(m_priv)[["ips_std:prive_proche"]], 2), "pvalue(m_priv)"),
+  ligne("Effet, ventes 2021-2022 (%)", v(pct(het_per$coef[1])), "het_per"),
+  ligne("Effet, ventes 2024-2025 (%)", v(pct(het_per$coef[3])), "het_per"),
+  ligne("Équilibre : p-valeur du revenu du carreau", v(equilibre$p[equilibre$variable == "l_nv"], 2), "equilibre"),
+  ligne("Saut à la frontière (%)", v(pct(coef(m_saut)[["cote_haut"]])), "coef(m_saut)[['cote_haut']]"),
+  ligne("Coefficient de l'IPS 2020, ventes avec un IPS 2016", v(comp_16$coef[1], 3), "comp_16$coef[1]"),
+  ligne("Coefficient de l'IPS 2016 à la place de l'IPS 2020", v(comp_16$coef[2], 3), "comp_16$coef[2]"),
+  ligne("p-valeur avec l'IPS 2016", v(comp_16$p[2], 3), "comp_16$p[2]"),
+  ligne("Indice de Moran des résidus de M7", v(moran$estimate[["Observed Moran I"]], 3), "moran"),
+  ligne("Coefficient de l'IPS dans le SEM", v(sem_ips[["Estimate"]], 3), "sem_ips"),
+  ligne("p-valeur, bande de 50 m", v(rob_bande$p[rob_bande$bande == "50 m"], 3), "rob_bande"),
+  ligne("p-valeur, bande de 100 m", v(rob_bande$p[rob_bande$bande == "100 m"], 3), "rob_bande"),
+  ligne("Placebo, commerces et bureaux (%)", v(placebo$pct[1]), "placebo")
+)
+kbl(chiffres, format = "latex", booktabs = TRUE, longtable = TRUE) |>
+  kable_styling(font_size = 8, latex_options = "repeat_header")
+```
