@@ -19,7 +19,7 @@ https://portfolio-patrice-k.onrender.com
 
 | Dossier | Projet | Co-auteurs |
 |---|---|---|
-| [`DRiM Game`](DRiM%20Game) | Challenge DRiM Game 2026 sur 812 490 prêts immobiliers américains (Freddie Mac) : courbe en S du remboursement anticipé, modèle de risque de crédit, modèle composite (AUC de test 0,600) et ECL IFRS 9 avec et sans remboursements anticipés | Céline Thiombiano, Ainara Martínez Pérez, Elisée Dagbo, Sarah Biza |
+| [`Remboursements anticipés`](Remboursements%20anticip%C3%A9s) | Remboursements anticipés et risque de crédit sur 812 490 prêts immobiliers américains (Freddie Mac) : courbe en S du remboursement anticipé, modèle de risque de crédit, modèle composite (AUC de test 0,600) et ECL IFRS 9 avec et sans remboursements anticipés | Céline Thiombiano, Ainara Martínez Pérez, Elisée Dagbo, Sarah Biza |
 | [`Economie géographique et urbaine`](Economie%20g%C3%A9ographique%20et%20urbaine) | Carte scolaire et prix immobiliers à Nantes : 20 601 ventes DVF reliées aux périmètres scolaires et à l'IPS des écoles, prix hédoniques avec effets fixes de frontière (+2,6 % au m² par écart-type d'IPS) | Samuel Le Nenes, Néné |
 | [`Regression penalisée`](Regression%20penalis%C3%A9e) | Production industrielle du Royaume-Uni : Ridge, Lasso, Elastic Net, Adaptive Lasso et SCAD sur 98 prédicteurs ; l'Adaptive Lasso garde 2 variables et prédit le mieux | Diane Anato |
 
