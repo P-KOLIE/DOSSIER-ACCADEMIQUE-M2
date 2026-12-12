@@ -1,6 +1,6 @@
-# Remboursements anticipés et risque de crédit
+# DRiM Game 2026 · Remboursements anticipés et risque de crédit
 
-Projet réalisé en équipe avec Céline T, Ainara M P, Elisée D et Sarah B, en Master 2 ECAP (IAE Nantes),
+Projet réalisé en équipe avec Céline Thiombiano, Ainara Martínez Pérez, Elisée Dagbo et Sarah Biza, dans le cadre du **DRiM Game 2026** (Master 2 ECAP, IAE Nantes),
 sur un portefeuille de **812 490 prêts immobiliers américains à taux fixe** (données Freddie Mac).
 
 > **Question.** Comment modéliser le remboursement anticipé des prêts immobiliers à partir des
@@ -43,7 +43,7 @@ sur un portefeuille de **812 490 prêts immobiliers américains à taux fixe** (
 | `Partie_2.ipynb` | Partie 2 · Modèle économétrique de taux : courbe de référence, spreads par prêt et par vintage, courbe en S, logits S1 à S5 |
 | `Partie_3.ipynb` | Partie 3 · Modèle de risque de crédit : logit, scoring (WOE/IV) et clustering k-means |
 | `Partie_4.ipynb` | Partie 4 · Modèle composite, segmentation, probabilité de défaut et simulation de l'ECL IFRS 9 |
-| `preparer_lgd_mars2026.py` | Rapproche la LGD Freddie Mac des défauts du portefeuille à la date de coupure |
+| `preparer_lgd_mars2026.py` | Rapproche la LGD Freddie Mac des défauts du challenge à la date de coupure |
 | `base_lgd_freddie_mars2026.csv` (+ `.audit.json`) | Base LGD rapprochée et journal des filtres |
 | `base_modelisation_12m.zip` | Base de modélisation à 12 mois (prêt × date d'observation) |
 | `pmms_monthly.csv` | Taux hypothécaire fixe à 30 ans (Freddie Mac PMMS, série FRED `MORTGAGE30US`), moyenne mensuelle |
@@ -68,7 +68,7 @@ niveau d'ECL dépend de l'échantillon retenu pour la LGD.
 
 ## Relancer les notebooks
 
-1. Placer `donnees_prets_2026.csv` (données de prêts, non incluses) et `pmms_monthly.csv`
+1. Placer `2026_data_drim_game.csv` (données du challenge, non incluses) et `pmms_monthly.csv`
    à côté des notebooks, puis exécuter `prep_donnees.ipynb` et les parties dans l'ordre.
 2. Pour la partie 3, décompresser `base_modelisation_12m.zip`. Garder
    `base_lgd_freddie_mars2026.csv` dans le même dossier pour la partie 4.
@@ -78,7 +78,7 @@ niveau d'ECL dépend de l'échantillon retenu pour la LGD.
 Pour recréer la base LGD à partir des deux fichiers de départ :
 
 ```bash
-python preparer_lgd_mars2026.py base_lgd_freddie.csv donnees_prets_2026.csv
+python preparer_lgd_mars2026.py base_lgd_freddie.csv 2026_data_drim_game.csv
 ```
 
 ## Outils

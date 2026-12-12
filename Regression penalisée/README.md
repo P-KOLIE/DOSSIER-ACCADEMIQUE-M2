@@ -1,7 +1,7 @@
 # Régression pénalisée : production industrielle du Royaume-Uni
 
 Projet d'**apprentissage statistique** (Master 2 ECAP, IAE Nantes), réalisé par
-**Diane A et Patrice Kolié**.
+**Diane Anato et Patrice Kolié**.
 
 > **Question.** Parmi 98 indicateurs macroéconomiques britanniques, lesquels suffisent à
 > expliquer l'indice de production industrielle, et quelle méthode de régularisation

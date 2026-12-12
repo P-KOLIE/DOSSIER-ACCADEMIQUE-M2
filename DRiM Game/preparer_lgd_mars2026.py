@@ -78,7 +78,7 @@ def preparer_lgd(freddie, challenge, sortie, coupure=202603):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("freddie", nargs="?", type=Path, default=Path("base_lgd_freddie.csv"))
-    parser.add_argument("challenge", nargs="?", type=Path, default=Path("donnees_prets_2026.csv"))
+    parser.add_argument("challenge", nargs="?", type=Path, default=Path("2026_data_drim_game.csv"))
     parser.add_argument("--sortie", type=Path, default=Path("base_lgd_freddie_mars2026.csv"))
     args = parser.parse_args()
     print(json.dumps(preparer_lgd(args.freddie, args.challenge, args.sortie), ensure_ascii=False, indent=2))
