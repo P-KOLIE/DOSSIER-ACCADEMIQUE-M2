@@ -1,7 +1,7 @@
 # Carte scolaire et prix immobiliers à Nantes
 
 Projet du cours d'**économie géographique et urbaine appliquée** (Master 2 ECAP,
-IAE Nantes, Gabrielle Gambuli), réalisé par **Samuel Le Nenes, Néné et Patrice**.
+IAE Nantes, Gabrielle Gambuli), réalisé par **Samuel Le Nenes, Néné Gallé L et Patrice**.
 
 > **Question.** À caractéristiques égales, un logement rattaché à une école
 > élémentaire publique dont l'indice de position sociale (IPS) est élevé se
