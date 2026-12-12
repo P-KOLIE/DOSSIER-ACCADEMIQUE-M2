@@ -1,7 +1,7 @@
 ---
 title: "Projet_reg_penalisée"
 author:
-  - "Diane A"
+  - "Diane ANATO"
   - "Patrice KOLIE"
 format: pdf
 editor: visual
